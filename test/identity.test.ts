@@ -1,0 +1,100 @@
+import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { machineIdentity, normalizeRemote, repoIdentity } from "../src/identity";
+import { tempDir } from "./helpers";
+
+const git = (dir: string, ...args: string[]) => {
+  const proc = Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdout: "pipe", stderr: "pipe" });
+  if (proc.exitCode !== 0) throw new Error(proc.stderr.toString());
+  return proc.stdout.toString().trim();
+};
+const commit = (dir: string, date: string) => {
+  Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", date], {
+    env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+  });
+  return git(dir, "rev-parse", "HEAD");
+};
+const repo = () => {
+  const dir = tempDir();
+  git(dir, "init", "-q", "-b", "main");
+  return dir;
+};
+
+describe("remote URL normalization", () => {
+  test.each([
+    ["git@github.com:example/niwa.git", "github.com/example/niwa"],
+    ["https://github.com/example/niwa", "github.com/example/niwa"],
+    ["https://github.com/example/niwa.git/", "github.com/example/niwa"],
+    ["https://oauth2:glpat-SECRET@gitlab.example.com/acme/front/monorepo.git", "gitlab.example.com/acme/front/monorepo"],
+    ["https://user@github.com/o/r?token=SECRET#x", "github.com/o/r"],
+    ["ssh://git@host.example:2222/group/sub/repo.git", "host.example/group/sub/repo"],
+    ["git@github.com:example/example.github.io.git", "github.com/example/example.github.io"],
+    ["/Users/alice/Repo/x", undefined],
+    ["../x", undefined],
+    ["file:///Users/alice/x.git", undefined],
+    ["~/x", undefined],
+    ["https://github.com/o/r|x", undefined],
+    // No secret whatever the shape of the URL.
+    ["https://user:SECRET@host", undefined],
+    ["https://user:SECRET@host:8443", undefined],
+    ["ssh://git:SECRET@host:2222", undefined],
+    ["http://token:SECRET@gitlab.internal?x=1", undefined],
+    ["git::https://oauth2:SECRET@gitlab.com/a/b.git", undefined],
+    ["user:p@SECRET@github.com:org/repo.git", undefined],
+    ["https://user:sec/SECRET@github.com/org/repo.git", undefined],
+    ["https://user:1/SECRET@github.com/org/repo.git", undefined],
+    ["https://us:SECRET@github.com/o/r", "github.com/o/r"],
+  ])("%s → %s", (url, id) => {
+    expect(normalizeRemote(url)).toBe(id);
+    expect(normalizeRemote(url) ?? "").not.toContain("secret"); // ids are lower case
+  });
+});
+
+describe("repo identity", () => {
+  test("origin first, else the only remote; a local remote falls back to the root commit", () => {
+    const dir = repo();
+    const root = commit(dir, "2020-01-01T00:00:00Z");
+    git(dir, "remote", "add", "upstream", "git@github.com:Other/Up.git");
+    expect(repoIdentity(dir)).toEqual({ id: "github.com/other/up", label: "github.com/other/up" });
+    git(dir, "remote", "add", "fork", "git@github.com:Me/Fork.git");
+    expect(repoIdentity(dir)).toMatchObject({ id: `local:${root.slice(0, 12)}` }); // two remotes, no origin: no guess
+    git(dir, "remote", "add", "origin", "https://github.com/example/Niwa.git");
+    expect(repoIdentity(dir)).toMatchObject({ id: "github.com/example/niwa" });
+    git(dir, "remote", "set-url", "origin", "/Users/alice/Repo/niwa");
+    expect(repoIdentity(dir)).toMatchObject({ id: `local:${root.slice(0, 12)}` });
+  });
+
+  test("without remote: the oldest root commit of HEAD, labelled with the folder name", () => {
+    const dir = repo();
+    const old = commit(dir, "2020-01-01T00:00:00Z");
+    git(dir, "checkout", "-q", "--orphan", "other");
+    commit(dir, "2024-01-01T00:00:00Z");
+    git(dir, "checkout", "-q", "main");
+    git(dir, "merge", "-q", "--allow-unrelated-histories", "-m", "merge", "other");
+    const id = repoIdentity(dir);
+    expect(id).toEqual({ id: `local:${old.slice(0, 12)}`, label: `${dir.split("/").pop()} (local · ${old.slice(0, 6)})` });
+    git(dir, "checkout", "-q", "--orphan", "fresh"); // unborn HEAD: falls back to --all, same oldest root
+    expect(repoIdentity(dir)).toEqual(id);
+  });
+
+  test("no commit, or a shallow clone without remote: skipped with the reason", () => {
+    expect(repoIdentity(repo())).toEqual({ skip: "no commit" });
+    const source = repo();
+    commit(source, "2020-01-01T00:00:00Z");
+    commit(source, "2021-01-01T00:00:00Z");
+    const shallow = join(tempDir(), "shallow");
+    git(source, "clone", "-q", "--depth", "1", `file://${source}`, shallow);
+    git(shallow, "remote", "remove", "origin");
+    expect(repoIdentity(shallow)).toEqual({ skip: "shallow clone without remote" });
+  });
+
+  test("not a git repository: an error, not an identity", () => {
+    expect(() => repoIdentity(tempDir())).toThrow();
+  });
+});
+
+describe("machine identity", () => {
+  test("machine:<slug>, lower case, no space nor separator", () => {
+    expect((machineIdentity() as { id: string }).id).toMatch(/^machine:[a-z0-9-]+$/);
+  });
+});

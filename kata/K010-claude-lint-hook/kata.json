@@ -1,0 +1,1 @@
+{ "id": "K010", "title": "End-of-turn lint of files edited by the agent", "scope": "claude", "check": "check.ts", "apply": "../../src/plugin.ts" }

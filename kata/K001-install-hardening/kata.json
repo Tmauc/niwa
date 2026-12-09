@@ -1,0 +1,1 @@
+{ "id": "K001", "title": "Hardened install baseline", "scope": "repo", "check": "check.ts" }

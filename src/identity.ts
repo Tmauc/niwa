@@ -1,0 +1,79 @@
+// Identity of a check target, the first part of every finding key: stable across moves, folder
+// renames and Macs, readable in a report, obtained without writing to the repo nor using the network.
+import { hostname } from "node:os";
+import { basename } from "node:path";
+
+/** `id` goes into finding keys, `label` is what a report shows; `skip` when there is no stable identity. */
+export type Identity = { id: string; label: string } | { skip: string };
+
+function git(dir: string, args: string[]): { ok: boolean; out: string } {
+  const proc = Bun.spawnSync(["git", "-C", dir, ...args], { stdout: "pipe", stderr: "pipe" });
+  return { ok: proc.exitCode === 0, out: proc.stdout.toString().trim() };
+}
+
+/**
+ * A network remote URL as `host/path` in lower case, without scheme, credentials, port, query or
+ * trailing `.git`. Undefined for a local remote (path, file://), which says nothing stable.
+ */
+export function normalizeRemote(url: string): string | undefined {
+  const u = url.trim();
+  // A remote helper (`git::https://…`) or anything else unusual falls back to the root commit.
+  if (/^(\/|\.\.?\/|~|file:)/i.test(u) || u.includes("::")) return undefined;
+  let host: string;
+  let path: string;
+  // A URL with a scheme is parsed as such only, never as scp: the authority ends at the first / ? or #.
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)(.*)$/i.exec(u);
+  const scp = /^(?:[^/@]+@)?([^/:]+):(.+)$/.exec(u);
+  if (u.includes("://")) {
+    if (!withScheme) return undefined;
+    [host, path] = [withScheme[1]!.replace(/^.*@/, "").replace(/:\d*$/, ""), withScheme[2]!];
+  } else if (scp) [host, path] = [scp[1]!, scp[2]!];
+  else return undefined;
+  path = path.split(/[?#]/)[0]!.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").replace(/\/+$/, "");
+  const id = `${host}/${path}`.toLowerCase();
+  // Safe by construction: credentials can only survive a misparse next to an @ or a :, so an id
+  // holding either (or anything but a plain host name) is refused.
+  return /^[a-z0-9.-]+\/[^\s|@:]+$/.test(id) ? id : undefined;
+}
+
+/** Oldest root commit reachable from `rev` (by commit time, then SHA), or undefined. */
+function rootCommit(dir: string, rev: string): string | undefined {
+  const { ok, out } = git(dir, ["rev-list", "--max-parents=0", "--format=%ct %H", rev]);
+  if (!ok) return undefined;
+  const roots = out
+    .split("\n")
+    .filter((line) => line && !line.startsWith("commit "))
+    .map((line) => line.split(" ") as [string, string])
+    .sort(([ta, a], [tb, b]) => Number(ta) - Number(tb) || a.localeCompare(b));
+  return roots[0]?.[1];
+}
+
+/** origin, else the only remote, when it is a network one; else the oldest root commit; else skip. */
+export function repoIdentity(dir: string): Identity {
+  const remotes = git(dir, ["remote"]);
+  if (!remotes.ok) throw new Error(`git cannot read the repository: ${dir}`);
+  const names = remotes.out.split("\n").filter(Boolean);
+  const remote = names.includes("origin") ? "origin" : names.length === 1 ? names[0] : undefined;
+  const id = remote ? normalizeRemote(git(dir, ["remote", "get-url", remote]).out) : undefined;
+  if (id) return { id, label: id };
+  if (git(dir, ["rev-parse", "--is-shallow-repository"]).out === "true") return { skip: "shallow clone without remote" };
+  // HEAD first: other refs (an orphan branch, a fetched upstream) must not change the identity.
+  // --all only when HEAD is unborn (a new orphan branch), since a born HEAD always has a root.
+  const root = rootCommit(dir, "HEAD") ?? rootCommit(dir, "--all");
+  if (!root) return { skip: "no commit" };
+  return { id: `local:${root.slice(0, 12)}`, label: `${basename(dir)} (local · ${root.slice(0, 6)})` };
+}
+
+/** machine:<LocalHostName>, stable across networks (hostname follows DHCP when HostName is unset). */
+export function machineIdentity(): Identity {
+  let name = "";
+  try {
+    const proc = Bun.spawnSync(["scutil", "--get", "LocalHostName"], { stdout: "pipe", stderr: "pipe" });
+    if (proc.exitCode === 0) name = proc.stdout.toString().trim();
+  } catch {
+    // not macOS
+  }
+  const slug = (name || hostname().replace(/\.local$/i, "")).toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+  const id = `machine:${slug}`;
+  return { id, label: id };
+}

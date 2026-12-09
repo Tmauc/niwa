@@ -1,0 +1,6 @@
+{
+  "name": "niwa",
+  "version": "0.3.1",
+  "description": "niwa kata delivered as Claude Code hooks: K010 lints the files edited during a turn (ESLint, at Stop), K011 asks for the user's go before push, MR, deploy or publish.",
+  "author": { "name": "niwa" }
+}

@@ -1,0 +1,1 @@
+{ "id": "K011", "title": "Go-ahead required before push, MR, deployment and publication", "scope": "claude", "check": "check.ts", "apply": "../../src/plugin.ts" }
