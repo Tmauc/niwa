@@ -1,0 +1,14 @@
+{
+  "id": "K004",
+  "title": "Repository hygiene: uncommitted or unpushed work, detached HEAD, repository without remote",
+  "scope": "repo",
+  "check": "check.ts",
+  "params": {
+    "staleDays": 7,
+    "unpushedDays": 7
+  },
+  "paramsDoc": {
+    "staleDays": "age (days, from the modification date) beyond which an uncommitted modified or new file is reported",
+    "unpushedDays": "age (days, commit date) beyond which a local commit missing from every remote is reported"
+  }
+}

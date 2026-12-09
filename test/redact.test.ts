@@ -185,3 +185,11 @@ describe("clean", () => {
     }
   });
 });
+
+describe("clean: invisible characters", () => {
+  test("tag characters and the variation selectors supplement are removed", () => {
+    const hidden = [0xe0000, 0xe0041, 0xe007f, 0xe0100, 0xe01ef].map((c) => String.fromCodePoint(c)).join("");
+    expect(clean(`a${hidden}b`)).toBe("a b");
+    expect(clean(`a${String.fromCodePoint(0xe0200)}b`)).toBe(`a${String.fromCodePoint(0xe0200)}b`);
+  });
+});

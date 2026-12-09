@@ -5,21 +5,22 @@ import { type Kata, findKata, loadCatalog } from "../src/catalog";
 import { BUNFIG, exitCode, interpret, runCheck, scriptCommand } from "../src/run";
 import { cli, tempDir, tree } from "./helpers";
 
-const kataWith = (script: string, scope: Kata["scope"] = "machine"): Kata => {
+const kataWith = (script: string, scope: Kata["scopes"][number] = "machine"): Kata => {
   const dir = tree(tempDir(), { "check.ts": script });
-  return { id: "K999", title: "test", scope, dir, check: join(dir, "check.ts"), params: {} };
+  return { id: "K999", title: "test", scopes: [scope], dir, check: join(dir, "check.ts"), params: {} };
 };
 
 describe("catalog", () => {
   test("every kata has a unique id, existing scripts and a KATA.md", () => {
     const catalog = loadCatalog();
-    expect(catalog.map((k) => k.id)).toEqual(["K001", "K011"]);
+    expect(catalog.map((k) => k.id)).toEqual(["K001", "K002", "K003", "K004", "K005", "K011", "K012"]);
     for (const kata of catalog) {
       expect(existsSync(kata.check)).toBe(true);
       if (kata.apply) expect(existsSync(kata.apply)).toBe(true);
       expect(existsSync(join(kata.dir, "KATA.md"))).toBe(true);
     }
-    expect(findKata(catalog, "k011")?.scope).toBe("machine");
+    expect(findKata(catalog, "k011")?.scopes).toEqual(["machine"]);
+    expect(findKata(catalog, "K012")?.scopes).toEqual(["machine", "repo"]);
   });
 });
 
@@ -77,7 +78,8 @@ describe("check contract", () => {
     const ok = kataWith("console.log('[]');");
     expect((await runCheck(ok, "/no/such/dir")).status).toBe("error");
     expect((await runCheck(ok, tempDir())).status).toBe("ok");
-    expect((await runCheck({ ...ok, scope: "repo" }, tempDir())).error).toContain("not a git repository");
+    expect((await runCheck({ ...ok, scopes: ["repo"] }, tempDir())).error).toContain("not a git repository");
+    expect((await runCheck({ ...ok, scopes: ["machine", "repo"] }, tempDir(), {}, { scope: "repo" })).error).toContain("not a git repository");
     const crash = await runCheck(kataWith("throw new Error('kaboom');"), tempDir());
     expect(crash.status).toBe("error");
     expect(crash.error).toContain("kaboom");
@@ -210,7 +212,7 @@ describe("niwa never runs code of the repository it checks", () => {
     const sub = repo({}, join(top, "sub"));
     writeFileSync(join(top, "cfg.json"), '{"kata": {"K011": {"enabled": false}}}');
     for (const args of [["--repo", "sub", "--config", "cfg.json"], ["--repo=./sub", "--config=./cfg.json"]]) {
-      const found = results(run([LAUNCHER, "check", ...args, "--json"], top).out);
+      const found = results(run([LAUNCHER, "check", "K001", "K011", ...args, "--json"], top).out);
       expect(found.map((r) => [r.kata, r.status, r.target])).toEqual([["K001", "ok", realpathSync(sub)], ["K011", "skipped", null]]);
     }
   });

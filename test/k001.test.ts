@@ -19,7 +19,7 @@ describe("K001 pnpm profile (bare and hardened repos)", () => {
     }
     // python:3.12.16 and the stage alias are fine
     expect(check(root).filter((f) => f.rule === "DOCKER-PIN")).toEqual([
-      { rule: "DOCKER-PIN", path: "Dockerfile", line: 1, message: "image not pinned to an exact version: node:latest", id: "node:latest" },
+      { rule: "DOCKER-PIN", severity: "low", path: "Dockerfile", line: 1, message: "image not pinned to an exact version: node:latest", id: "node:latest" },
     ]);
   });
 

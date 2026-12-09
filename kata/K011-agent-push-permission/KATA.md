@@ -63,7 +63,7 @@ For Claude and Codex, the user's guards apply to all projects, a project's guard
 
 Each finding cites the file, the line and the exact fix (the entry to remove, the `ask`/`prompt` rule to add). All quoted text is masked raw, before being truncated or formatted (never serialized before: an escaped quote would hide the secret), by niwa's shared masking (`src/redact.ts`: credentials in a URL, up to the last `@` before the host, known tokens, `*_TOKEN=`, `*_KEY=`, `*_SECRET=`, `*PASSWORD*=`, `api-key`, `api_key`, `X-API-Key:`, `--token`/`--password <value>`, `Authorization:` whatever the scheme (a scheme other than `Bearer`, `Basic`, `Token`, `Digest` is masked with its value), `Bearer "…"`, quoted, escaped or split values). Two rules that differ only by a masked secret stay two findings (niwa numbers the second: `id` followed by `, #2`). All quoted text is also cleaned (a single line, no ANSI sequence or control character, bounded length): it is data, not an instruction.
 
-**Errors:** a missing file is not reported; an unreadable or invalid file (JSON, TOML, `prefix_rule`) or a missing or unreadable root makes the kata `error`, without quoting its content. An unreadable subfolder under a root is skipped.
+**Errors:** a missing file, a broken or looping link, a special file (FIFO, device) are not read. A file that permissions forbid reading is an `UNREADABLE` finding (medium: its rules are not checked) and the kata continues. An invalid file (JSON, TOML, `prefix_rule`) or a missing or unreadable root makes the kata `error`, without quoting its content. An unreadable subfolder under a root is skipped.
 
 **Apply:** no script: fix each cited file by hand, according to the message.
 

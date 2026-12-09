@@ -27,6 +27,14 @@ Example: `"kata": { "K001": { "minReleaseAgeDays": 3, "checks": ["js", "docker",
 
 The pinned Node (`JS-NODE`) does not apply to a Bun repository. The Python, Docker, CI and Dependabot rules are shared.
 
+**Severities** (`SEVERITY` in `check.ts`); the text output only details `high`, the rest is counted by severity:
+
+| Severity | Rules | Why |
+|---|---|---|
+| high | `SECRET`, `DOCKER-PIPE`, `JS-BUILDS` (`dangerouslyAllowAllBuilds`) | a plaintext secret, a downloaded and executed script, all install scripts allowed |
+| medium | `JS-AGE`, `BUN-AGE`, `PY-AGE`, `JS-LOCK`, `BUN-LOCK`, `PY-LOCK`, `JS-PNPM`, `BUN-BUILDS`, `PY-PIN`, `DOCKER-PIP`, `CI-PIN`, `CI-FROZEN` | what lets a fresh or unexpected version in: no delay, no lockfile or frozen install, unpinned action or requirement |
+| low | `JS-PIN`, `BUN-PIN`, `JS-NPM`, `BUN-NPM`, `JS-NODE`, `JS-POLICY`, `JS-BUILDS-FORM` (`onlyBuiltDependencies`, pnpm 10 form), `PY-UV`, `DOCKER-PIN`, `DOCKER-NPM`, `CI-NPM`, `CI-NODE`, `DEPS-BOT`, `DEPS-COOLDOWN` | hygiene: pinned tool versions, npm refused, Dependabot |
+
 **Check:** `niwa check K001 --repo <dir>`.
 
 **Apply:** by hand, following each finding's message, on a branch, then frozen install, tests and build to verify. For a Bun repository, the model is niwa itself: `package.json` (`packageManager`, `devEngines`) and `bunfig.toml` (`minimumReleaseAge`, `ignoreScripts`).
@@ -35,4 +43,4 @@ The pinned Node (`JS-NODE`) does not apply to a Bun repository. The Python, Dock
 
 **Keys:** `id` distinguishes findings with the same rule and the same file (CI action, setting, ecosystem, image, Python requirement); an identical 2nd occurrence gets `#2`, a number that shifts if an occurrence is added above.
 
-**Limits:** no rules for npm, Yarn, Poetry or Renovate (turn off the relevant family). `PY-AGE` checks that `exclude-newer` is present, not its value. No repository discovery under the `roots`: K001 checks the targeted repository (`--repo` or current folder). Dependabot only requires the `docker` ecosystem if the `docker` family is active and there is a `Dockerfile`, `Dockerfile.*` or `*.Dockerfile`.
+**Limits:** no rules for npm, Yarn, Poetry or Renovate (turn off the relevant family). `PY-AGE` checks that `exclude-newer` is present, not its value. Without `--repo`, K001 checks the current folder and every repository found under the `roots` (see the README). Dependabot only requires the `docker` ecosystem if the `docker` family is active and there is a `Dockerfile`, `Dockerfile.*` or `*.Dockerfile`.

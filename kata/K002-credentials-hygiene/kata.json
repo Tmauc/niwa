@@ -1,0 +1,16 @@
+{
+  "id": "K002",
+  "title": "Credentials hygiene: permissions of keys and access files, plaintext tokens, tracked .env files, git identity",
+  "scope": ["machine", "repo"],
+  "check": "check.ts",
+  "params": {
+    "credentialFiles": [".netrc", ".git-credentials", ".aws/credentials", ".config/gh/hosts.yml", ".kube/config", ".npmrc", ".pypirc", ".config/gcloud/application_default_credentials.json", ".config/gcloud/credentials.db"],
+    "envTemplateSuffixes": ["example", "sample", "template", "dist", "defaults"],
+    "identities": []
+  },
+  "paramsDoc": {
+    "credentialFiles": "credential files, relative to the home folder, that must be readable only by their owner (permissions 600). Replaces the default list",
+    "envTemplateSuffixes": "a .env* file tracked by git whose name ends in .<suffix> is a secret-free template (.env.example), not a finding",
+    "identities": "rules { \"path\": \"~/work\", \"email\": \"me@example.org\" }: a repository under path must have this effective user.email; the rule with the longest path wins. None by default"
+  }
+}

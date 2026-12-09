@@ -2,13 +2,18 @@
 // renames and machines, readable in a report, obtained without writing to the repo nor using the network.
 import { hostname } from "node:os";
 import { basename } from "node:path";
+import { git as kitGit } from "./kit";
 
 /** `id` goes into finding keys, `label` is what a report shows; `skip` when there is no stable identity. */
 export type Identity = { id: string; label: string } | { skip: string };
 
+/** The hardened git of kit.ts (a discovered repository is untrusted too); ok false on failure. */
 function git(dir: string, args: string[]): { ok: boolean; out: string } {
-  const proc = Bun.spawnSync(["git", "-C", dir, ...args], { stdout: "pipe", stderr: "pipe" });
-  return { ok: proc.exitCode === 0, out: proc.stdout.toString().trim() };
+  try {
+    return { ok: true, out: kitGit(dir, args, process.env).out.trim() };
+  } catch {
+    return { ok: false, out: "" };
+  }
 }
 
 /**
@@ -38,7 +43,7 @@ export function normalizeRemote(url: string): string | undefined {
 
 /** Oldest root commit reachable from `rev` (by commit time, then SHA), or undefined. */
 function rootCommit(dir: string, rev: string): string | undefined {
-  const { ok, out } = git(dir, ["rev-list", "--max-parents=0", "--format=%ct %H", rev]);
+  const { ok, out } = git(dir, ["rev-list", "--max-parents=0", "--format=%ct %H", ...(rev === "--all" ? ["--all"] : ["--end-of-options", rev])]);
   if (!ok) return undefined;
   const roots = out
     .split("\n")
@@ -54,7 +59,7 @@ export function repoIdentity(dir: string): Identity {
   if (!remotes.ok) throw new Error(`git cannot read the repository: ${dir}`);
   const names = remotes.out.split("\n").filter(Boolean);
   const remote = names.includes("origin") ? "origin" : names.length === 1 ? names[0] : undefined;
-  const id = remote ? normalizeRemote(git(dir, ["remote", "get-url", remote]).out) : undefined;
+  const id = remote ? normalizeRemote(git(dir, ["remote", "get-url", "--end-of-options", remote]).out) : undefined;
   if (id) return { id, label: id };
   if (git(dir, ["rev-parse", "--is-shallow-repository"]).out === "true") return { skip: "shallow clone without remote" };
   // HEAD first: other refs (an orphan branch, a fetched upstream) must not change the identity.

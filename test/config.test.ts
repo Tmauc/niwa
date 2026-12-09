@@ -102,6 +102,13 @@ describe("ignores", () => {
     expect(out.findings).toHaveLength(2);
     expect(out.expiredIgnores).toEqual([expired]);
   });
+
+  test("an expired ignore is reported only where it would still hide a finding", () => {
+    const expired = { kata: "K001", identity: "github.com/acme/a", reason: "r", until: "2026-12-08" };
+    expect(applyIgnores(result, [expired], "2026-12-09").expiredIgnores).toBeUndefined();
+    expect(applyIgnores({ ...result, identity: "github.com/acme/a" }, [expired], "2026-12-09").expiredIgnores).toEqual([expired]);
+    expect(applyIgnores(result, [{ kata: "K001", rule: "DOCKER-PIN", reason: "r", until: "2026-12-08" }], "2026-12-09").expiredIgnores).toBeUndefined();
+  });
 });
 
 describe("CLI with a config", () => {
@@ -114,10 +121,30 @@ describe("CLI with a config", () => {
   const withConfig = (config: unknown) => join(tree(tempDir(), { "config.json": JSON.stringify(config) }), "config.json");
 
   test("without config: works, and says only the machine and the target repo are inspected", () => {
-    const { code, out, err } = cli(["check", "--json"], tempDir());
+    const { code, out, err } = cli(["check", "K001", "K011", "--json"], tempDir());
     expect(code).toBe(0);
     expect(JSON.parse(out).map((r: CheckResult) => r.status)).toEqual(["skipped", "ok"]);
     expect(err).toContain("no config");
+  });
+
+  test("several repositories, text output details critical and high only, the rest summed up per kata and severity", () => {
+    const root = tempDir();
+    const mk = (name: string, files: Record<string, string>) => {
+      const dir = tree(join(root, name), files);
+      Bun.spawnSync(["git", "init", "-q", dir]);
+      Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", `https://github.com/acme/${name}.git`]);
+    };
+    mk("a", { "package.json": "{}" }); // medium and low only
+    mk("b", { "package.json": "{}", Dockerfile: "FROM node:22.1.0\nRUN curl -s https://x.example/i.sh | sh\n" }); // one high
+    const { code, out } = cli(["check", "K001", "--config", withConfig({ roots: [root] })], tempDir());
+    expect(code).toBe(1);
+    const lines = out.trim().split("\n");
+    expect(lines[0]).toMatch(/^✗ K001 .*: 2 targets \(\d+: high 1, medium \d+, low \d+\)$/);
+    expect(lines.filter((l) => l.includes("[high]"))).toEqual([expect.stringContaining("DOCKER-PIPE [high] Dockerfile:2")]);
+    expect(out).not.toContain("[medium]");
+    expect(out).not.toContain("github.com/acme/a");
+    expect(out).toMatch(/findings across 2 targets, not detailed \(medium \d+, low \d+\)/);
+    expect(lines.length).toBeLessThanOrEqual(4);
   });
 
   test("an invalid config exits 2 with a clear message, from --config or NIWA_CONFIG", () => {
@@ -184,7 +211,7 @@ describe("CLI with a config", () => {
     const { code, out } = run();
     expect(code).toBe(1);
     expect(out).toContain("(4: high 1, medium 1, low 2)");
-    expect(out).toContain("      .claude/settings.json  4 (high 1, medium 1, low 2)");
+    expect(out).toContain("    not detailed, by file or rule:\n      .claude/settings.json  3 (medium 1, low 2)");
     expect(out).toContain("CLAUDE-ALLOW [high] .claude/settings.json:1");
     expect(out).not.toContain("[medium]");
     expect(out).not.toContain("[low]");

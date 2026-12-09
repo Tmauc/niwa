@@ -23,3 +23,34 @@ export function cli(args: string[], cwd = process.cwd(), env: Record<string, str
   const proc = Bun.spawnSync([process.execPath, CLI, ...args], { cwd, env: { ...rest, HOME: home, ...env } });
   return { code: proc.exitCode, out: proc.stdout.toString(), err: proc.stderr.toString() };
 }
+
+/** No user or system git config, a fixed identity: test repositories behave the same on every machine. */
+export const GIT_ENV = {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.org",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.org",
+};
+export const gitEnv = { ...process.env, ...GIT_ENV };
+
+/** Runs git in dir (test setup), throws on failure. */
+export function git(dir: string, ...args: string[]): string {
+  const proc = Bun.spawnSync(["git", "-C", dir, ...args], { env: gitEnv });
+  if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr.toString()}`);
+  return proc.stdout.toString().trim();
+}
+
+/** A repository on branch main with the files committed (none: no commit), and an optional origin. */
+export function repo(files: Record<string, string> = {}, origin?: string, dir = tempDir()): string {
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main");
+  tree(dir, files);
+  if (Object.keys(files).length > 0) {
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "init");
+  }
+  if (origin) git(dir, "remote", "add", "origin", origin);
+  return dir;
+}

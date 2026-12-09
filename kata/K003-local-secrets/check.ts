@@ -1,0 +1,124 @@
+// K003 local-secrets. Repo scope: a thin wrapper around gitleaks (when installed) on the working
+// tree, secrets redacted by gitleaks itself. Machine scope: the active kubectl context, gcloud
+// configuration and aws profile must not point to production (a word of productionPatterns).
+// What the commands may run: gitleaks reads the repository's .gitleaks.toml and .gitleaksignore
+// (regular expressions and allowlists: they can hide that repository's own findings, never run
+// anything), does not follow symbolic links, and writes only its report, in a private temporary
+// folder. `kubectl config current-context` only reads the kubeconfig: no server contacted, so no
+// credential plugin (users[].exec) runs. gcloud and aws are never run: their files are read.
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { Scope } from "../../src/catalog";
+import { kataParams } from "../../src/catalog";
+import { type Env, type Outcome, finding, main, read, rel, run, scopeOf } from "../../src/kit";
+import type { Finding } from "../../src/run";
+
+export interface Params {
+  productionPatterns: string[];
+}
+
+export const DEFAULTS = kataParams<Params>(import.meta.dir);
+
+type Leak = { RuleID?: string; Description?: string; File?: string; StartLine?: number; Fingerprint?: string };
+
+function gitleaks(dir: string, env: Env): Outcome {
+  const out = mkdtempSync(join(tmpdir(), "niwa-gitleaks-"));
+  const report = join(out, "report.json");
+  try {
+    const r = run("gitleaks", ["dir", dir, "--no-banner", "--redact", "--exit-code", "0", "--log-level", "error", "--report-format", "json", "--report-path", report], env, { timeout: 50_000 });
+    if (!r) return { skip: "gitleaks missing: install it (brew install gitleaks, or a release from https://github.com/gitleaks/gitleaks) to search repositories for secrets" };
+    if (r.code === null) throw new Error("gitleaks: timeout exceeded (50 s) on this repository");
+    if (r.code !== 0) throw new Error(`gitleaks failed (exit ${r.code}): gitleaks 8.19 or newer expected (dir command)`);
+    // No leak may be written as [], null (a nil Go slice) or nothing at all.
+    const text = read(report)?.trim();
+    let leaks: unknown;
+    try {
+      leaks = JSON.parse(text || "[]") ?? [];
+    } catch {
+      throw new Error("gitleaks: unreadable JSON report");
+    }
+    if (!Array.isArray(leaks)) throw new Error("gitleaks: unexpected report (list expected)");
+    return (leaks as Leak[]).map((l) => {
+      const path = rel(dir, resolve(dir, l.File ?? ""));
+      return finding("SECRET", "high",
+        `probable secret (gitleaks ${l.RuleID}: ${l.Description ?? ""}): remove it from the file and read it from the environment; if it was committed or shared, revoke it. False positive: add "${l.Fingerprint ?? ""}" to .gitleaksignore.`,
+        path, l.RuleID ?? "?", l.StartLine);
+    });
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+}
+
+/** A pattern as a whole word: no letter or digit before it, no letter after it (prod01 and eu-prod1 are production, products is not). */
+const production = (patterns: string[]) => (name: string) =>
+  patterns.some((p) => new RegExp(`(^|[^a-z0-9])${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z]|$)`, "i").test(name));
+
+/** `key = value` of one [section] of an INI file (gcloud, aws). */
+function ini(text: string, section: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  let current = "";
+  for (const line of text.split("\n")) {
+    const head = /^\s*\[(.+)\]\s*$/.exec(line);
+    if (head) current = head[1]!.trim();
+    else if (current === section) {
+      const kv = /^\s*([\w.-]+)\s*=\s*(.*?)\s*$/.exec(line);
+      if (kv) out[kv[1]!] = kv[2]!;
+    }
+  }
+  return out;
+}
+
+function machine(home: string, params: Params, env: Env): Outcome {
+  const isProd = production(params.productionPatterns);
+  const out: Finding[] = [];
+  let seen = false;
+
+  const kube = run("kubectl", ["config", "current-context"], env);
+  if (kube) seen = true;
+  const context = kube?.code === 0 ? kube.out.trim() : "";
+  if (context && isProd(context)) {
+    out.push(finding("KUBE-PROD", "high",
+      `active kubectl context "${context}" (production): every kubectl command, an agent's included, targets it. Switch back to a non-production context (kubectl config use-context <other>) or keep none (kubectl config unset current-context); target production explicitly (--context ${context}).`,
+      undefined, "kubectl"));
+  }
+
+  const gdir = env.CLOUDSDK_CONFIG || (process.platform === "win32" && env.APPDATA ? join(env.APPDATA, "gcloud") : join(home, ".config", "gcloud"));
+  if (existsSync(gdir) || env.CLOUDSDK_CORE_PROJECT || env.CLOUDSDK_ACTIVE_CONFIG_NAME) {
+    seen = true;
+    const active = env.CLOUDSDK_ACTIVE_CONFIG_NAME || read(join(gdir, "active_config"))?.trim() || "default";
+    const project = env.CLOUDSDK_CORE_PROJECT || ini(read(join(gdir, "configurations", `config_${active}`)) ?? "", "core").project || "";
+    if (isProd(active) || (project && isProd(project))) {
+      out.push(finding("GCLOUD-PROD", "high",
+        `active gcloud configuration "${active}"${project ? `, project "${project}"` : ""} (production): every gcloud command targets it. Activate a non-production configuration (gcloud config configurations activate <other>) or remove the project (gcloud config unset project); target production explicitly (--project).`,
+        undefined, "gcloud"));
+    }
+  }
+
+  const awsConfig = env.AWS_CONFIG_FILE || join(home, ".aws", "config");
+  const variable = env.AWS_PROFILE ? "AWS_PROFILE" : env.AWS_DEFAULT_PROFILE ? "AWS_DEFAULT_PROFILE" : undefined;
+  const profile = (variable && env[variable]) || "default";
+  if (variable || existsSync(awsConfig)) seen = true;
+  // The active profile's section: [default], or [profile <name>].
+  const section = ini(read(awsConfig) ?? "", profile === "default" ? "default" : `profile ${profile}`);
+  const hit = ["role_arn", "source_profile", "sso_account_name", "sso_session", "sso_role_name"].find((k) => section[k] && isProd(section[k]!));
+  if (variable && isProd(profile)) {
+    out.push(finding("AWS-PROD", "high",
+      `active aws profile "${profile}" (variable ${variable}): production. Remove it from the shell environment (unset AWS_PROFILE AWS_DEFAULT_PROFILE, and from ~/.zshrc or ~/.bashrc); target production explicitly (--profile ${profile}).`,
+      undefined, "aws"));
+  } else if (hit) {
+    out.push(finding("AWS-PROD", "high",
+      `the active aws profile "${profile}"${variable ? ` (variable ${variable})` : ""} (${rel(home, awsConfig)}) targets production (${hit} = ${section[hit]}): every aws command without --profile hits it. ${variable ? `Remove ${variable} from the shell environment` : "Rename this profile (for example [profile prod]) and keep a non-production default or none"}; target production explicitly (--profile).`,
+      rel(home, awsConfig), "aws"));
+  }
+  return seen ? out : { skip: "no kubectl, no gcloud or aws configuration: no cloud context to check" };
+}
+
+export function check(target: string, scope: Scope, params: Params = DEFAULTS, env: Env = process.env): Outcome {
+  if (params.productionPatterns.length === 0 || !params.productionPatterns.every((p) => typeof p === "string" && p.trim() !== "")) {
+    throw new Error("productionPatterns: list of non-blank words expected");
+  }
+  return scope === "repo" ? gitleaks(target, env) : machine(target, params, env);
+}
+
+if (import.meta.main) main(() => check(process.argv[2] ?? homedir(), scopeOf(process.env)));

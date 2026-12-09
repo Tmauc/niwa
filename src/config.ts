@@ -170,12 +170,13 @@ const matches = (i: Ignore, f: Finding, identity: string | null) => {
 
 /**
  * Moves the findings an active ignore covers to `ignored`; an expired ignore (until < day)
- * no longer applies and is listed in `expiredIgnores`.
+ * no longer applies and is listed in `expiredIgnores` of the targets where it would still hide a
+ * finding (not of every repository found: one ignore, one mention where it matters).
  */
 export function applyIgnores(result: CheckResult, ignores: Ignore[], day = today()): CheckResult {
   const own = ignores.filter((i) => i.kata === result.kata);
   const active = own.filter((i) => !i.until || i.until >= day);
-  const expired = own.filter((i) => i.until && i.until < day);
+  const expired = own.filter((i) => i.until && i.until < day && result.findings.some((f) => matches(i, f, result.identity)));
   const findings: CheckResult["findings"] = [];
   const ignored: NonNullable<CheckResult["ignored"]> = [];
   for (const f of result.findings) {

@@ -1,0 +1,12 @@
+{
+  "id": "K005",
+  "title": "System baseline: encryption, SIP, Gatekeeper, firewall (macOS), ports open on the network",
+  "scope": "machine",
+  "check": "check.ts",
+  "params": {
+    "allowedListeners": ["ControlCenter", "rapportd", "sharingd"]
+  },
+  "paramsDoc": {
+    "allowedListeners": "allowed network listeners: a process name (all its listeners) or process:port. By default, macOS services (AirPlay receiver, Continuity, sharing). Replaces the default list"
+  }
+}

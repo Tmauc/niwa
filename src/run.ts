@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { Kata } from "./catalog";
+import type { Kata, Scope } from "./catalog";
 import type { Ignore } from "./config";
 import { type Identity, machineIdentity, repoIdentity } from "./identity";
 import { clean } from "./redact";
@@ -107,7 +107,7 @@ export function interpret(kata: string, target: string, identity: string, code: 
   try {
     parsed = JSON.parse(stdout);
   } catch {
-    return error(`unreadable output (JSON expected): ${stdout.slice(0, 200)}`);
+    return error(`unreadable output (JSON expected): ${clean(stdout, 200)}`);
   }
   if (Array.isArray(parsed) && parsed.every(isFinding)) {
     const findings = numbered(identity, kata, parsed.map(sanitize));
@@ -115,28 +115,33 @@ export function interpret(kata: string, target: string, identity: string, code: 
   }
   const skip = (parsed as { skip?: unknown } | null)?.skip;
   if (!Array.isArray(parsed) && typeof skip === "string") return { ...base, status: "skipped", reason: clean(skip) };
-  return error(`output outside the contract: ${stdout.slice(0, 200)}`);
+  return error(`output outside the contract: ${clean(stdout, 200)}`);
 }
 
-/** Environment of a kata script: its parameters as JSON in NIWA_PARAMS. */
-const scriptEnv = (params: Record<string, unknown>) => ({ ...process.env, NIWA_PARAMS: JSON.stringify(params) });
+/** Environment of a kata script: its parameters as JSON in NIWA_PARAMS, the part to check (machine or repo) in NIWA_SCOPE. */
+const scriptEnv = (params: Record<string, unknown>, scope: Scope) => ({ ...process.env, NIWA_PARAMS: JSON.stringify(params), NIWA_SCOPE: scope });
 
 /**
- * Runs a kata's check on a target: the target is verified first, the script gets it as argument
- * and its parameters in NIWA_PARAMS.
+ * Runs a kata's check on a target: the target is verified first, the script gets it as argument,
+ * its parameters in NIWA_PARAMS and the scope in NIWA_SCOPE. `identity` skips computing it again.
  */
-export async function runCheck(kata: Kata, target: string, params: Record<string, unknown> = kata.params): Promise<CheckResult> {
+export async function runCheck(
+  kata: Kata,
+  target: string,
+  params: Record<string, unknown> = kata.params,
+  { scope = kata.scopes[0]!, identity: known }: { scope?: Scope; identity?: Identity } = {},
+): Promise<CheckResult> {
   const fail = (error: string): CheckResult => ({ kata: kata.id, target, identity: null, status: "error", findings: [], error: clean(error) });
   if (!existsSync(target) || !statSync(target).isDirectory()) return fail(`missing target: ${target}`);
-  if (kata.scope === "repo" && !existsSync(join(target, ".git"))) return fail(`not a git repository: ${target}`);
+  if (scope === "repo" && !existsSync(join(target, ".git"))) return fail(`not a git repository: ${target}`);
   let identity: Identity;
   try {
-    identity = kata.scope === "repo" ? repoIdentity(target) : machineIdentity();
+    identity = known ?? (scope === "repo" ? repoIdentity(target) : machineIdentity());
   } catch (error) {
     return fail((error as Error).message);
   }
   if ("skip" in identity) return { kata: kata.id, target, identity: null, status: "skipped", findings: [], reason: identity.skip };
-  const proc = Bun.spawn([...scriptCommand(kata.check), target], { cwd: kata.dir, stdout: "pipe", stderr: "pipe", timeout: TIMEOUT_MS, env: scriptEnv(params) });
+  const proc = Bun.spawn([...scriptCommand(kata.check), target], { cwd: kata.dir, stdout: "pipe", stderr: "pipe", timeout: TIMEOUT_MS, env: scriptEnv(params, scope) });
   const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   await proc.exited;
   return { ...interpret(kata.id, target, identity.id, proc.signalCode ? null : proc.exitCode, stdout, stderr), label: clean(identity.label, 200) };
@@ -154,6 +159,6 @@ export function exitCode(results: CheckResult[]): number {
 export async function runApply(kata: Kata, target: string, dryRun: boolean, params: Record<string, unknown> = kata.params): Promise<number> {
   if (!kata.apply) throw new Error(`${kata.id} has no apply script: see its KATA.md.`);
   const args = dryRun ? [target, "--dry-run"] : [target];
-  const proc = Bun.spawn([...scriptCommand(kata.apply), ...args], { cwd: kata.dir, stdout: "inherit", stderr: "inherit", env: scriptEnv(params) });
+  const proc = Bun.spawn([...scriptCommand(kata.apply), ...args], { cwd: kata.dir, stdout: "inherit", stderr: "inherit", env: scriptEnv(params, kata.scopes[0]!) });
   return proc.exited;
 }

@@ -1,0 +1,12 @@
+{
+  "id": "K003",
+  "title": "Local secrets: gitleaks on the working tree, active production cloud context",
+  "scope": ["machine", "repo"],
+  "check": "check.ts",
+  "params": {
+    "productionPatterns": ["prod", "production"]
+  },
+  "paramsDoc": {
+    "productionPatterns": "words that designate production in a kubectl context name, a gcloud configuration or project name, an aws profile name; compared case-insensitively, as a whole word (prod matches eu-prod-1 and gke_x_prod, not preprod). Replaces the default list"
+  }
+}

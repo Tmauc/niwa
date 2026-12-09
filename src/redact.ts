@@ -46,7 +46,7 @@ export const redact = (s: string) =>
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "eyJ***");
 
 /**
- * ANSI sequences and control or bidi characters removed (newlines become spaces), whitespace
+ * ANSI sequences and control, bidi or tag and variation-selector-supplement characters removed (newlines become spaces), whitespace
  * collapsed (before redact: its bounded \s{0,10} then sees every value), redact, cut at max
  * characters. Idempotent, so the runner may clean again what a kata cleaned.
  */
@@ -54,7 +54,7 @@ export function clean(s: string, max = 500): string {
   const flat = redact(
     s
       .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b./g, "")
-      .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, " ")
+      .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu, " ")
       .replace(/\s+/g, " "),
   ).trim();
   if (flat.length <= max) return flat;

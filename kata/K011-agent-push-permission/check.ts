@@ -14,6 +14,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { kataParams } from "../../src/catalog";
+import { list } from "../../src/kit";
 import { clean } from "../../src/redact";
 import { type Finding, SEVERITIES, type Severity } from "../../src/run";
 
@@ -543,13 +544,22 @@ class Report {
     this.findings.push({ rule, path, ...(line ? { line } : {}), severity, id: clean(id, 200), message: clean(message) });
   }
 
-  /** A missing file is nothing to report; an unreadable one is an error. Never quotes the content. */
+  /**
+   * A missing file, a broken link, a link loop or a special file (FIFO, device) is nothing to read; one
+   * the permissions forbid is reported (UNREADABLE: its rules are not checked) and the kata goes on.
+   * Never quotes the content.
+   */
   read(file: string): string | undefined {
-    if (!existsSync(file)) return undefined;
     try {
+      if (!statSync(file).isFile()) return undefined;
       return readFileSync(file, "utf8");
-    } catch {
-      throw new Error(`${this.rel(file)}: unreadable file`);
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === "EACCES" || code === "EPERM") {
+        this.add("UNREADABLE", file, undefined, "medium", "",
+          `${this.rel(file)} is unreadable (permissions): its rules are not checked. Make it readable by its owner (chmod u+r), then run niwa again.`);
+      }
+      return undefined;
     }
   }
 
@@ -854,7 +864,7 @@ function codexConfig(report: Report, file: string, base: Json): Json | undefined
 function codex(report: Report, userDir: string, dirs: string[]): void {
   const rulesIn = (dir: string) => {
     const rulesDir = join(dir, "rules");
-    const files = existsSync(rulesDir) ? readdirSync(rulesDir).filter((f) => f.endsWith(".rules")).sort().map((f) => join(rulesDir, f)) : [];
+    const files = (list(rulesDir) ?? []).map((e) => e.name).filter((f) => f.endsWith(".rules")).map((f) => join(rulesDir, f));
     return files.flatMap((f) => codexRules(report, f));
   };
   // The strictest decision wins in Codex, across the user and project layers.
@@ -904,15 +914,17 @@ function antigravity(report: Report): void {
   const guards = [...denied, ...agyGuards(strings(userGrants.ask))];
   if (global) agyScope(report, join(dir, "config.json"), global.text, user, [...strings(userGrants.allow), ...commandGrants(user.allowedCommands)], guards, "userSettings");
   const projects = join(dir, "projects");
-  for (const name of existsSync(projects) ? readdirSync(projects).filter((f) => f.endsWith(".json")).sort() : []) {
+  for (const name of (list(projects) ?? []).map((e) => e.name).filter((f) => f.endsWith(".json"))) {
     const file = join(projects, name);
-    const { text, json } = report.json(file)!;
+    const loaded = report.json(file);
+    if (!loaded) continue;
+    const { text, json } = loaded;
     const grants = asObject(json.permissionGrants);
     const own = agyGuards([...strings(grants.ask), ...strings(grants.deny), ...commandGrants(json.deniedCommands)]);
     agyScope(report, file, text, json, [...strings(grants.allow), ...commandGrants(json.allowedCommands)], [...guards, ...own], `project ${String(json.name ?? name)}`);
   }
   const sidecars = join(dir, "sidecars");
-  for (const name of existsSync(sidecars) ? readdirSync(sidecars).sort() : []) {
+  for (const name of (list(sidecars) ?? []).map((e) => e.name)) {
     const file = join(sidecars, name, "sidecar.json");
     const loaded = report.json(file);
     if (!loaded) continue;

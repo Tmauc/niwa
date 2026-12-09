@@ -1,0 +1,12 @@
+{
+  "id": "K012",
+  "title": "Agent extensions: MCP servers, hooks, hidden instructions",
+  "scope": ["machine", "repo"],
+  "check": "check.ts",
+  "params": {
+    "knownMcpServers": []
+  },
+  "paramsDoc": {
+    "knownMcpServers": "names of the user's MCP servers already checked: they are no longer inventoried (MCP-INVENTORY). The other rules still apply"
+  }
+}

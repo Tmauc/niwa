@@ -2,11 +2,12 @@
 // versions (package manager, Node, images, CI actions). JS repos get the pnpm rules, or the Bun ones
 // when they have bun.lock and no pnpm-lock.yaml. Params (kata.json): minReleaseAgeDays, and the
 // rule families to run (checks). Prints a JSON array of findings and exits 0; a crash is a niwa error.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
 import { kataParams } from "../../src/catalog";
+import { list, read } from "../../src/kit";
 import { clean } from "../../src/redact";
-import type { Finding } from "../../src/run";
+import type { Finding, Severity } from "../../src/run";
 
 export interface Params {
   minReleaseAgeDays: number;
@@ -23,22 +24,53 @@ const SHA = /^[0-9a-f]{40}$/;
 
 type Json = Record<string, unknown>;
 
+/**
+ * Severity of each rule (KATA.md). high: a secret in clear, a script piped to a shell, every install
+ * script allowed. medium: what lets a fresh or unexpected package in (no release-age delay, no
+ * frozen install, no lockfile, an action or requirement not pinned). low: hygiene (versions of the
+ * tools pinned, npm refused, Dependabot).
+ */
+export const SEVERITY: Record<string, Severity> = {
+  SECRET: "high",
+  "DOCKER-PIPE": "high",
+  "JS-BUILDS": "high",
+  "BUN-AGE": "medium",
+  "BUN-BUILDS": "medium",
+  "BUN-LOCK": "medium",
+  "JS-AGE": "medium",
+  "JS-LOCK": "medium",
+  "JS-PNPM": "medium",
+  "PY-AGE": "medium",
+  "PY-LOCK": "medium",
+  "PY-PIN": "medium",
+  "DOCKER-PIP": "medium",
+  "CI-PIN": "medium",
+  "CI-FROZEN": "medium",
+  "BUN-PIN": "low",
+  "BUN-NPM": "low",
+  "JS-PIN": "low",
+  "JS-NPM": "low",
+  "JS-NODE": "low",
+  "JS-POLICY": "low",
+  "JS-BUILDS-FORM": "low",
+  "PY-UV": "low",
+  "DOCKER-PIN": "low",
+  "DOCKER-NPM": "low",
+  "CI-NPM": "low",
+  "CI-NODE": "low",
+  "DEPS-BOT": "low",
+  "DEPS-COOLDOWN": "low",
+};
+
+/** Files under dir; an unreadable folder is passed over, links and special files are listed but read() skips them. */
 function walk(dir: string, out: string[] = []): string[] {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+  for (const entry of list(dir) ?? []) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (!SKIP_DIRS.has(entry.name)) walk(full, out);
     } else out.push(full);
   }
   return out;
-}
-
-function read(path: string): string | undefined {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
 }
 
 /** Top-level `key: value` pairs of a simple YAML file (no nesting parsed). */
@@ -79,7 +111,7 @@ export function check(root: string, params: Params = DEFAULTS): Finding[] {
   // function); message and id may quote a file line, so they are cleaned (secrets masked) here too.
   const relPath = (path: string) => relative(root, path).split(sep).join("/");
   const add = (rule: string, path: string, line: number, message: string, id?: string) =>
-    findings.push({ rule, path: relPath(path) || ".", ...(line ? { line } : {}), message: clean(message), ...(id ? { id: clean(id, 200) } : {}) });
+    findings.push({ rule, severity: SEVERITY[rule]!, path: relPath(path) || ".", ...(line ? { line } : {}), message: clean(message), ...(id ? { id: clean(id, 200) } : {}) });
 
   const rel = new Map(walk(root).map((f) => [relPath(f), f]));
   const pkgPath = join(root, "package.json");
@@ -156,7 +188,7 @@ export function check(root: string, params: Params = DEFAULTS): Finding[] {
       const want: Record<string, string> = { minimumReleaseAgeStrict: "true", blockExoticSubdeps: "true", trustPolicy: "no-downgrade", strictDepBuilds: "true" };
       for (const [k, v] of Object.entries(want)) if (ws[k] !== v) add("JS-POLICY", wsPath, 0, `${k}: ${v} expected`, k);
       if (ws.dangerouslyAllowAllBuilds === "true") add("JS-BUILDS", wsPath, 0, "dangerouslyAllowAllBuilds must not be true", "dangerouslyAllowAllBuilds");
-      if ("onlyBuiltDependencies" in ws) add("JS-BUILDS", wsPath, 0, "onlyBuiltDependencies is the pnpm 10 form: use allowBuilds", "onlyBuiltDependencies");
+      if ("onlyBuiltDependencies" in ws) add("JS-BUILDS-FORM", wsPath, 0, "onlyBuiltDependencies is the pnpm 10 form: use allowBuilds", "onlyBuiltDependencies");
     }
   }
 
@@ -210,7 +242,7 @@ export function check(root: string, params: Params = DEFAULTS): Finding[] {
     }
   }
   const workflows = join(root, ".github", "workflows");
-  if (on("dependabot") && existsSync(workflows) && statSync(workflows).isDirectory()) {
+  if (on("dependabot") && list(workflows)) {
     const dp = join(root, ".github", "dependabot.yml");
     const dep = read(dp) ?? read(join(root, ".github", "dependabot.yaml"));
     if (dep === undefined) add("DEPS-BOT", dp, 0, "no Dependabot configuration");

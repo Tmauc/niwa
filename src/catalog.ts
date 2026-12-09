@@ -6,7 +6,8 @@ export type Scope = "repo" | "machine";
 export interface Kata {
   id: string;
   title: string;
-  scope: Scope;
+  /** Where the kata runs: the machine (home folder), each repository, or both (machine first). */
+  scopes: Scope[];
   dir: string;
   check: string;
   apply?: string;
@@ -17,7 +18,7 @@ export interface Kata {
 interface KataManifest {
   id: string;
   title: string;
-  scope: Scope;
+  scope: Scope | Scope[];
   check: string;
   apply?: string;
   params?: Record<string, unknown>;
@@ -31,8 +32,10 @@ export function loadCatalog(dir = KATA_DIR): Kata[] {
     .map((entry) => {
       const kataDir = join(dir, entry.name);
       const manifest = JSON.parse(readFileSync(join(kataDir, "kata.json"), "utf8")) as KataManifest;
+      const { scope, ...rest } = manifest;
       return {
-        ...manifest,
+        ...rest,
+        scopes: [scope].flat(),
         params: manifest.params ?? {},
         dir: kataDir,
         check: join(kataDir, manifest.check),
