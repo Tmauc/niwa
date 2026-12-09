@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export type Scope = "repo" | "claude" | "machine";
+export type Scope = "repo" | "machine";
 
 export interface Kata {
   id: string;
@@ -10,6 +10,8 @@ export interface Kata {
   dir: string;
   check: string;
   apply?: string;
+  /** Parameters and their default values, from kata.json. */
+  params: Record<string, unknown>;
 }
 
 interface KataManifest {
@@ -18,6 +20,7 @@ interface KataManifest {
   scope: Scope;
   check: string;
   apply?: string;
+  params?: Record<string, unknown>;
 }
 
 export const KATA_DIR = join(import.meta.dir, "..", "kata");
@@ -30,6 +33,7 @@ export function loadCatalog(dir = KATA_DIR): Kata[] {
       const manifest = JSON.parse(readFileSync(join(kataDir, "kata.json"), "utf8")) as KataManifest;
       return {
         ...manifest,
+        params: manifest.params ?? {},
         dir: kataDir,
         check: join(kataDir, manifest.check),
         apply: manifest.apply ? join(kataDir, manifest.apply) : undefined,
@@ -41,4 +45,13 @@ export function loadCatalog(dir = KATA_DIR): Kata[] {
 export function findKata(catalog: Kata[], id: string): Kata | undefined {
   const wanted = id.toUpperCase();
   return catalog.find((kata) => kata.id === wanted);
+}
+
+/**
+ * For a kata script: its parameters, the kata.json defaults overridden by the NIWA_PARAMS
+ * environment variable (a JSON object niwa sets from the user config, `roots` included).
+ */
+export function kataParams<T>(kataDir: string, env = process.env): T {
+  const manifest = JSON.parse(readFileSync(join(kataDir, "kata.json"), "utf8")) as KataManifest;
+  return { roots: [], ...manifest.params, ...(env.NIWA_PARAMS ? JSON.parse(env.NIWA_PARAMS) : {}) } as T;
 }

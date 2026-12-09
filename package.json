@@ -1,15 +1,15 @@
 {
   "name": "niwa",
   "version": "0.1.0",
-  "description": "Keeps a machine, its Claude Code setup and its repositories aligned with a catalogue of practices (kata)",
+  "description": "Checks from the outside a development machine, its coding agents' settings (Claude Code, Codex, Antigravity) and its repositories against a catalogue of practices (kata)",
   "type": "module",
   "private": true,
   "packageManager": "bun@1.3.10",
   "bin": {
-    "niwa": "./src/index.ts"
+    "niwa": "./niwa"
   },
   "scripts": {
-    "niwa": "bun run src/index.ts",
+    "niwa": "./niwa",
     "test": "bun test",
     "typecheck": "bun x tsc --noEmit",
     "check": "bun run typecheck && bun test"

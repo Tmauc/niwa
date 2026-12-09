@@ -14,3 +14,12 @@ export function tree(root: string, files: Record<string, string>): string {
   }
   return root;
 }
+
+const CLI = join(import.meta.dir, "..", "src", "index.ts");
+
+/** Runs the niwa CLI with a simulated, empty HOME (no user config, no agent config read, no agent folder variable). */
+export function cli(args: string[], cwd = process.cwd(), env: Record<string, string> = {}, home = tempDir()) {
+  const { NIWA_CONFIG, XDG_CONFIG_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME, ...rest } = process.env;
+  const proc = Bun.spawnSync([process.execPath, CLI, ...args], { cwd, env: { ...rest, HOME: home, ...env } });
+  return { code: proc.exitCode, out: proc.stdout.toString(), err: proc.stderr.toString() };
+}

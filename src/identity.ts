@@ -1,5 +1,5 @@
 // Identity of a check target, the first part of every finding key: stable across moves, folder
-// renames and Macs, readable in a report, obtained without writing to the repo nor using the network.
+// renames and machines, readable in a report, obtained without writing to the repo nor using the network.
 import { hostname } from "node:os";
 import { basename } from "node:path";
 
@@ -64,16 +64,20 @@ export function repoIdentity(dir: string): Identity {
   return { id: `local:${root.slice(0, 12)}`, label: `${basename(dir)} (local · ${root.slice(0, 6)})` };
 }
 
-/** machine:<LocalHostName>, stable across networks (hostname follows DHCP when HostName is unset). */
-export function machineIdentity(): Identity {
-  let name = "";
+/** macOS LocalHostName (stable across networks, unlike a DHCP-given host name); "" elsewhere or on failure. */
+function macLocalHostName(): string {
+  if (process.platform !== "darwin") return "";
   try {
     const proc = Bun.spawnSync(["scutil", "--get", "LocalHostName"], { stdout: "pipe", stderr: "pipe" });
-    if (proc.exitCode === 0) name = proc.stdout.toString().trim();
+    return proc.exitCode === 0 ? proc.stdout.toString().trim() : "";
   } catch {
-    // not macOS
+    return "";
   }
-  const slug = (name || hostname().replace(/\.local$/i, "")).toLowerCase().replace(/[^a-z0-9-]+/g, "-");
-  const id = `machine:${slug}`;
+}
+
+/** machine:<name>: the macOS LocalHostName, else the host name (any OS), else "unknown". */
+export function machineIdentity(name = macLocalHostName()): Identity {
+  const slug = (name || hostname().replace(/\.local$/i, "")).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+  const id = `machine:${slug || "unknown"}`;
   return { id, label: id };
 }

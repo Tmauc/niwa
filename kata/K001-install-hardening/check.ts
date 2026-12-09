@@ -1,13 +1,23 @@
-// K001 install-hardening check. Port of an existing install-hardening check script,
-// plus a Bun profile: a repo with bun.lock (and no pnpm-lock.yaml) gets Bun rules
-// instead of the pnpm ones. Prints a JSON array of findings and exits 0; a crash is a niwa error.
+// K001 install-hardening check: release-age delay, frozen installs, blocked install scripts, pinned
+// versions (package manager, Node, images, CI actions). JS repos get the pnpm rules, or the Bun ones
+// when they have bun.lock and no pnpm-lock.yaml. Params (kata.json): minReleaseAgeDays, and the
+// rule families to run (checks). Prints a JSON array of findings and exits 0; a crash is a niwa error.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join, relative } from "node:path";
+import { basename, join, relative, sep } from "node:path";
+import { kataParams } from "../../src/catalog";
+import { clean } from "../../src/redact";
 import type { Finding } from "../../src/run";
 
+export interface Params {
+  minReleaseAgeDays: number;
+  /** Rule families to run: js, python, docker, ci, dependabot. */
+  checks: string[];
+}
+
+export const DEFAULTS = kataParams<Params>(import.meta.dir);
+const FAMILIES = ["js", "python", "docker", "ci", "dependabot"];
+
 const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".venv", "venv", "__pycache__", ".turbo", "coverage"]);
-const MIN_AGE_MINUTES = 7 * 24 * 60; // pnpm minimumReleaseAge is in minutes
-const MIN_AGE_SECONDS = 7 * 24 * 60 * 60; // Bun minimumReleaseAge is in seconds
 const SEMVER = /^\d+\.\d+\.\d+$/;
 const SHA = /^[0-9a-f]{40}$/;
 
@@ -52,15 +62,28 @@ function parseToml(text: string): Json | undefined {
   }
 }
 
-export function check(root: string): Finding[] {
-  const findings: Finding[] = [];
-  // id tells apart findings sharing rule and path (see the end of this function).
-  const add = (rule: string, path: string, line: number, message: string, id?: string) =>
-    findings.push({ rule, path: relative(root, path) || ".", ...(line ? { line } : {}), message, ...(id ? { id } : {}) });
+const isDockerfile = (r: string) => {
+  const base = basename(r);
+  return base === "Dockerfile" || base.startsWith("Dockerfile.") || base.endsWith(".Dockerfile");
+};
 
-  const rel = new Map(walk(root).map((f) => [relative(root, f), f]));
+export function check(root: string, params: Params = DEFAULTS): Finding[] {
+  const unknown = params.checks.filter((c) => !FAMILIES.includes(c));
+  if (unknown.length > 0) throw new Error(`checks: unknown family ${unknown.join(", ")} (expected: ${FAMILIES.join(", ")})`);
+  const findings: Finding[] = [];
+  const days = params.minReleaseAgeDays;
+  const minAgeMinutes = days * 24 * 60; // pnpm minimumReleaseAge is in minutes
+  const minAgeSeconds = days * 24 * 60 * 60; // Bun minimumReleaseAge is in seconds
+  const on = (family: string) => params.checks.includes(family);
+  // Paths with / on every OS. id tells apart findings sharing rule and path (see the end of this
+  // function); message and id may quote a file line, so they are cleaned (secrets masked) here too.
+  const relPath = (path: string) => relative(root, path).split(sep).join("/");
+  const add = (rule: string, path: string, line: number, message: string, id?: string) =>
+    findings.push({ rule, path: relPath(path) || ".", ...(line ? { line } : {}), message: clean(message), ...(id ? { id: clean(id, 200) } : {}) });
+
+  const rel = new Map(walk(root).map((f) => [relPath(f), f]));
   const pkgPath = join(root, "package.json");
-  const hasJs = existsSync(pkgPath);
+  const hasJs = on("js") && existsSync(pkgPath);
   const bun = (rel.has("bun.lock") || rel.has("bun.lockb")) && !rel.has("pnpm-lock.yaml");
 
   // --- JavaScript, common part -------------------------------------------
@@ -95,8 +118,8 @@ export function check(root: string): Finding[] {
       const config = parseToml(bunfig);
       const age = asObject(config?.install).minimumReleaseAge;
       if (!config) add("BUN-AGE", bunfigPath, 0, "bunfig.toml is not valid TOML (Bun refuses it too)");
-      else if (typeof age !== "number" || age < MIN_AGE_SECONDS) {
-        add("BUN-AGE", bunfigPath, 0, `[install] minimumReleaseAge must be >= ${MIN_AGE_SECONDS} (7 days, in seconds)`);
+      else if (typeof age !== "number" || age < minAgeSeconds) {
+        add("BUN-AGE", bunfigPath, 0, `[install] minimumReleaseAge must be >= ${minAgeSeconds} (${days} days, in seconds)`);
       }
     }
     // Bun 1.3.10: an empty trustedDependencies is not written to bun.lock and the default allowlist
@@ -129,7 +152,7 @@ export function check(root: string): Finding[] {
     else {
       const ws = topKeys(wsText);
       const age = /^\d+$/.test(ws.minimumReleaseAge ?? "") ? Number(ws.minimumReleaseAge) : 0;
-      if (age < MIN_AGE_MINUTES) add("JS-AGE", wsPath, 0, `minimumReleaseAge must be >= ${MIN_AGE_MINUTES} (7 days)`);
+      if (age < minAgeMinutes) add("JS-AGE", wsPath, 0, `minimumReleaseAge must be >= ${minAgeMinutes} (${days} days)`);
       const want: Record<string, string> = { minimumReleaseAgeStrict: "true", blockExoticSubdeps: "true", trustPolicy: "no-downgrade", strictDepBuilds: "true" };
       for (const [k, v] of Object.entries(want)) if (ws[k] !== v) add("JS-POLICY", wsPath, 0, `${k}: ${v} expected`, k);
       if (ws.dangerouslyAllowAllBuilds === "true") add("JS-BUILDS", wsPath, 0, "dangerouslyAllowAllBuilds must not be true", "dangerouslyAllowAllBuilds");
@@ -139,13 +162,13 @@ export function check(root: string): Finding[] {
 
   // --- Python ------------------------------------------------------------
   const pyPath = join(root, "pyproject.toml");
-  const pyproject = read(pyPath);
+  const pyproject = on("python") ? read(pyPath) : undefined;
   if (pyproject !== undefined) {
     if (!rel.has("uv.lock")) add("PY-LOCK", pyPath, 0, "no uv.lock committed");
-    if (!/^\s*exclude-newer\s*=/m.test(pyproject)) add("PY-AGE", pyPath, 0, '[tool.uv] exclude-newer = "7 days" missing');
+    if (!/^\s*exclude-newer\s*=/m.test(pyproject)) add("PY-AGE", pyPath, 0, `[tool.uv] exclude-newer = "${days} days" missing`);
     if (!/^\s*required-version\s*=/m.test(pyproject)) add("PY-UV", pyPath, 0, "[tool.uv] required-version missing (uv < 0.9.17 ignores exclude-newer)");
   }
-  for (const [r, f] of rel) {
+  for (const [r, f] of on("python") ? rel : []) {
     if (!/(^|\/)requirements[\w.-]*\.txt$/.test(r)) continue;
     for (const [i, line] of lines(read(f))) {
       const s = line.split("#")[0]!.trim();
@@ -154,9 +177,8 @@ export function check(root: string): Finding[] {
   }
 
   // --- Docker ------------------------------------------------------------
-  for (const [r, f] of rel) {
-    const base = basename(r);
-    if (!(base === "Dockerfile" || base.startsWith("Dockerfile.") || base.endsWith(".Dockerfile"))) continue;
+  for (const [r, f] of on("docker") ? rel : []) {
+    if (!isDockerfile(r)) continue;
     const stages = new Set<string>();
     for (const [i, line] of lines(read(f))) {
       const m = /^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i.exec(line);
@@ -170,17 +192,17 @@ export function check(root: string): Finding[] {
       }
       if (/(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b/.test(line)) add("DOCKER-PIPE", f, i, "downloaded script piped to a shell");
       if (/\bpip3? install\b/.test(line) && !/(-r |==|--require-hashes)/.test(line)) add("DOCKER-PIP", f, i, "pip install without pinned versions");
-      if (/\bnpm (install|i|ci)\b/.test(line)) add("DOCKER-NPM", f, i, `npm in an image of a ${bun ? "Bun" : "pnpm"} repo`);
+      if (on("js") && /\bnpm (install|i|ci)\b/.test(line)) add("DOCKER-NPM", f, i, `npm in an image of a ${bun ? "Bun" : "pnpm"} repo`);
     }
   }
 
   // --- GitHub Actions ----------------------------------------------------
-  for (const [r, f] of rel) {
+  for (const [r, f] of on("ci") ? rel : []) {
     if (!r.startsWith(".github/workflows/") || !/\.ya?ml$/.test(r)) continue;
     for (const [i, line] of lines(read(f))) {
       const m = /^\s*-?\s*uses:\s*([^@\s]+)@(\S+)/.exec(line);
       if (m && !m[1]!.startsWith("./") && !SHA.test(m[2]!)) add("CI-PIN", f, i, `action not pinned to a commit SHA: ${m[1]}@${m[2]}`, `${m[1]}@${m[2]}`);
-      if (/\bnpm (install|i)\b/.test(line)) add("CI-NPM", f, i, "npm install in CI");
+      if (on("js") && /\bnpm (install|i)\b/.test(line)) add("CI-NPM", f, i, "npm install in CI");
       if (/\bpnpm (install|i)\b/.test(line) && !line.includes("--frozen-lockfile")) add("CI-FROZEN", f, i, "pnpm install without --frozen-lockfile", "pnpm install");
       if (/\bbun (install|i)\b/.test(line) && !line.includes("--frozen-lockfile")) add("CI-FROZEN", f, i, "bun install without --frozen-lockfile (or bun ci)", "bun install");
       if (/\buv sync\b/.test(line) && !/--(locked|frozen)/.test(line)) add("CI-FROZEN", f, i, "uv sync without --locked", "uv sync");
@@ -188,7 +210,7 @@ export function check(root: string): Finding[] {
     }
   }
   const workflows = join(root, ".github", "workflows");
-  if (existsSync(workflows) && statSync(workflows).isDirectory()) {
+  if (on("dependabot") && existsSync(workflows) && statSync(workflows).isDirectory()) {
     const dp = join(root, ".github", "dependabot.yml");
     const dep = read(dp) ?? read(join(root, ".github", "dependabot.yaml"));
     if (dep === undefined) add("DEPS-BOT", dp, 0, "no Dependabot configuration");
@@ -197,12 +219,12 @@ export function check(root: string): Finding[] {
       const needed = new Set(["github-actions"]);
       if (hasJs) needed.add(bun ? "bun" : "npm");
       if (pyproject !== undefined) needed.add("uv");
-      if ([...rel.keys()].some((r) => basename(r).startsWith("Dockerfile"))) needed.add("docker");
+      if (on("docker") && [...rel.keys()].some(isDockerfile)) needed.add("docker");
       for (const e of [...needed].filter((e) => !eco.has(e)).sort()) add("DEPS-BOT", dp, 0, `ecosystem not watched: ${e}`, e);
       for (const block of dep.split(/\n\s*-\s*package-ecosystem:/).slice(1)) {
         const name = /^\s*["']?([\w-]+)/.exec(block)?.[1] ?? "?";
         const m = /default-days:\s*(\d+)/.exec(block);
-        if (!m || Number(m[1]) < 7) add("DEPS-COOLDOWN", dp, 0, `${name}: cooldown.default-days >= 7 missing`, name);
+        if (!m || Number(m[1]) < days) add("DEPS-COOLDOWN", dp, 0, `${name}: cooldown.default-days >= ${days} missing`, name);
       }
     }
   }
@@ -221,4 +243,11 @@ export function check(root: string): Finding[] {
   return findings;
 }
 
-if (import.meta.main) console.log(JSON.stringify(check(process.argv[2] ?? process.cwd())));
+if (import.meta.main) {
+  try {
+    console.log(JSON.stringify(check(process.argv[2] ?? process.cwd())));
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exit(1);
+  }
+}

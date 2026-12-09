@@ -1,7 +1,9 @@
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Kata } from "./catalog";
+import type { Ignore } from "./config";
 import { type Identity, machineIdentity, repoIdentity } from "./identity";
+import { clean } from "./redact";
 
 export const SEVERITIES = ["critical", "high", "medium", "low"] as const;
 export type Severity = (typeof SEVERITIES)[number];
@@ -29,17 +31,56 @@ export interface CheckResult {
   findings: (Finding & { key: string })[];
   reason?: string;
   error?: string;
+  /** Findings an active ignore of the config covers, with its reason. */
+  ignored?: (Finding & { key: string; reason: string })[];
+  /** Exceptions of the config past their `until` date: they no longer apply. */
+  expiredIgnores?: Ignore[];
 }
 
 const TIMEOUT_MS = 60_000;
 
-/** A kata script is a .ts file run with Bun, or any executable. */
+/** niwa's own Bun config: passed explicitly, so the bunfig.toml of the current folder (an untrusted repository) is never loaded. */
+export const BUNFIG = join(import.meta.dir, "..", "bunfig.toml");
+
+/** A kata script is a .ts file run with Bun (niwa's bunfig, no .env file), or any executable. */
 export function scriptCommand(script: string): string[] {
-  return script.endsWith(".ts") ? [process.execPath, script] : [script];
+  return script.endsWith(".ts") ? [process.execPath, `--config=${BUNFIG}`, "--no-env-file", script] : [script];
 }
 
-/** Stable across runs and Macs: target identity, no line number (it moves with every edit). */
-export const findingKey = (identity: string, kata: string, f: Finding) => `${identity}|${kata}|${f.rule}|${f.path ?? ""}|${f.id ?? ""}`;
+/** Stable across runs and machines: target identity, no line number (it moves with every edit). A | inside a part is escaped. */
+export const findingKey = (identity: string, kata: string, f: Finding) =>
+  [identity, kata, f.rule, f.path ?? "", f.id ?? ""].map((part) => part.replaceAll("%", "%25").replaceAll("|", "%7C")).join("|");
+
+/** Every text of a finding comes from untrusted files: secrets masked, control characters removed, length capped. */
+const sanitize = (f: Finding): Finding => ({
+  ...f,
+  rule: clean(f.rule, 60),
+  message: clean(f.message),
+  ...(f.path !== undefined ? { path: clean(f.path, 300) } : {}),
+  ...(f.id !== undefined ? { id: clean(f.id, 200) } : {}),
+});
+
+/**
+ * Findings with the same key (two rules equal once masked, a missing id) are all kept: the second gets
+ * ", #2" in its id, the third ", #3"…, in output order, skipping any key already taken.
+ */
+function numbered(identity: string, kata: string, findings: Finding[]): (Finding & { key: string })[] {
+  const taken = new Set(findings.map((f) => findingKey(identity, kata, f)));
+  const seen = new Set<string>();
+  return findings.map((f) => {
+    let key = findingKey(identity, kata, f);
+    if (seen.has(key)) {
+      const base = f.id ? `${f.id}, ` : "";
+      for (let n = 2; taken.has(key); n++) {
+        f = { ...f, id: `${base}#${n}` };
+        key = findingKey(identity, kata, f);
+      }
+      taken.add(key);
+    }
+    seen.add(key);
+    return { ...f, key };
+  });
+}
 
 function isFinding(value: unknown): value is Finding {
   if (typeof value !== "object" || value === null) return false;
@@ -60,28 +101,32 @@ function isFinding(value: unknown): value is Finding {
  */
 export function interpret(kata: string, target: string, identity: string, code: number | null, stdout: string, stderr: string): CheckResult {
   const base = { kata, target, identity, findings: [] };
-  const error = (why: string) => ({ ...base, status: "error" as const, error: why });
-  if (code !== 0) return error(`${code === null ? "timed out or process killed" : `exit ${code}`}: ${(stderr || stdout).trim().slice(0, 500)}`);
+  const error = (why: string) => ({ ...base, status: "error" as const, error: clean(why) });
+  if (code !== 0) return error(`${code === null ? "timed out or process killed" : `exit ${code}`}: ${stderr || stdout}`);
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
   } catch {
-    return error(`unreadable output (JSON expected): ${stdout.trim().slice(0, 200)}`);
+    return error(`unreadable output (JSON expected): ${stdout.slice(0, 200)}`);
   }
   if (Array.isArray(parsed) && parsed.every(isFinding)) {
-    const findings = parsed.map((f) => ({ ...f, key: findingKey(identity, kata, f) }));
-    const twice = findings.find((f, i) => findings.findIndex((g) => g.key === f.key) !== i);
-    if (twice) return error(`two findings have the same key (missing id?): ${twice.key}`);
+    const findings = numbered(identity, kata, parsed.map(sanitize));
     return { ...base, status: findings.length > 0 ? "findings" : "ok", findings };
   }
   const skip = (parsed as { skip?: unknown } | null)?.skip;
-  if (!Array.isArray(parsed) && typeof skip === "string") return { ...base, status: "skipped", reason: skip };
-  return error(`output outside the contract: ${stdout.trim().slice(0, 200)}`);
+  if (!Array.isArray(parsed) && typeof skip === "string") return { ...base, status: "skipped", reason: clean(skip) };
+  return error(`output outside the contract: ${stdout.slice(0, 200)}`);
 }
 
-/** Runs a kata's check on a target: the target is verified first, the script gets it as argument. */
-export async function runCheck(kata: Kata, target: string): Promise<CheckResult> {
-  const fail = (error: string): CheckResult => ({ kata: kata.id, target, identity: null, status: "error", findings: [], error });
+/** Environment of a kata script: its parameters as JSON in NIWA_PARAMS. */
+const scriptEnv = (params: Record<string, unknown>) => ({ ...process.env, NIWA_PARAMS: JSON.stringify(params) });
+
+/**
+ * Runs a kata's check on a target: the target is verified first, the script gets it as argument
+ * and its parameters in NIWA_PARAMS.
+ */
+export async function runCheck(kata: Kata, target: string, params: Record<string, unknown> = kata.params): Promise<CheckResult> {
+  const fail = (error: string): CheckResult => ({ kata: kata.id, target, identity: null, status: "error", findings: [], error: clean(error) });
   if (!existsSync(target) || !statSync(target).isDirectory()) return fail(`missing target: ${target}`);
   if (kata.scope === "repo" && !existsSync(join(target, ".git"))) return fail(`not a git repository: ${target}`);
   let identity: Identity;
@@ -91,10 +136,10 @@ export async function runCheck(kata: Kata, target: string): Promise<CheckResult>
     return fail((error as Error).message);
   }
   if ("skip" in identity) return { kata: kata.id, target, identity: null, status: "skipped", findings: [], reason: identity.skip };
-  const proc = Bun.spawn([...scriptCommand(kata.check), target], { stdout: "pipe", stderr: "pipe", timeout: TIMEOUT_MS });
+  const proc = Bun.spawn([...scriptCommand(kata.check), target], { cwd: kata.dir, stdout: "pipe", stderr: "pipe", timeout: TIMEOUT_MS, env: scriptEnv(params) });
   const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   await proc.exited;
-  return { ...interpret(kata.id, target, identity.id, proc.signalCode ? null : proc.exitCode, stdout, stderr), label: identity.label };
+  return { ...interpret(kata.id, target, identity.id, proc.signalCode ? null : proc.exitCode, stdout, stderr), label: clean(identity.label, 200) };
 }
 
 export const skipped = (kata: Kata, reason: string): CheckResult => ({ kata: kata.id, target: null, identity: null, status: "skipped", findings: [], reason });
@@ -105,10 +150,10 @@ export function exitCode(results: CheckResult[]): number {
   return results.some((r) => r.status === "findings") ? 1 : 0;
 }
 
-/** Apply contract: the script gets the target, plus --dry-run when asked; output goes to the terminal. */
-export async function runApply(kata: Kata, target: string, dryRun: boolean): Promise<number> {
+/** Apply contract: the script gets the target, plus --dry-run when asked, and NIWA_PARAMS; output goes to the terminal. */
+export async function runApply(kata: Kata, target: string, dryRun: boolean, params: Record<string, unknown> = kata.params): Promise<number> {
   if (!kata.apply) throw new Error(`${kata.id} has no apply script: see its KATA.md.`);
   const args = dryRun ? [target, "--dry-run"] : [target];
-  const proc = Bun.spawn([...scriptCommand(kata.apply), ...args], { stdout: "inherit", stderr: "inherit" });
+  const proc = Bun.spawn([...scriptCommand(kata.apply), ...args], { cwd: kata.dir, stdout: "inherit", stderr: "inherit", env: scriptEnv(params) });
   return proc.exited;
 }

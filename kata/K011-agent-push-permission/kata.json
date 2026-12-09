@@ -1,0 +1,33 @@
+{
+  "id": "K011",
+  "title": "No agent can push or deploy without confirmation",
+  "scope": "machine",
+  "check": "check.ts",
+  "params": {
+    "commands": {
+      "git": ["push"],
+      "gh": ["pr create", "pr merge", "pr close", "pr comment", "pr review", "repo archive", "repo delete", "release create", "issue comment", "issue close", "api"],
+      "glab": ["mr create", "mr merge", "mr close", "mr note", "mr approve", "api"],
+      "docker": ["push", "image push"],
+      "kubectl": ["apply", "create", "replace", "delete", "patch", "edit", "scale", "rollout"],
+      "helm": ["install", "upgrade", "uninstall", "delete", "rollback"],
+      "npm": ["publish"],
+      "pnpm": ["publish"],
+      "bun": ["publish"],
+      "uv": ["publish"],
+      "yarn": ["publish", "npm publish"],
+      "vercel": ["deploy"]
+    },
+    "minSeverity": "low",
+    "safeCommands": [
+      "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "which", "diff", "jq", "tree",
+      "git status", "git diff", "git log", "git show", "git add", "git commit", "git branch", "git checkout", "git switch", "git rev-parse", "git ls-files", "git blame",
+      "npm test", "npm run test", "pnpm test", "pnpm run test", "yarn test"
+    ]
+  },
+  "paramsDoc": {
+    "commands": "tool -> watched subcommands; merged tool by tool with this default, an empty list stops watching the tool",
+    "minSeverity": "minimum severity reported: critical, high, medium or low (default low: everything). high = certainly covers a watched command or turns off all confirmation; medium = launcher or interpreter, can run anything; low = unparsable form, or command outside safeCommands, with no visible launcher or watched command",
+    "safeCommands": "known safe commands (local, read-only or without remote effect): a simple-form permission that starts with one of them (first word without /, a path is never safe) and in which nothing watched and no launcher is read is not reported; any other is at least low. Replaces the default list. A launcher (bun, npx, make…) stays medium there"
+  }
+}

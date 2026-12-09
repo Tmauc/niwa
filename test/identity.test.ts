@@ -22,16 +22,16 @@ const repo = () => {
 
 describe("remote URL normalization", () => {
   test.each([
-    ["git@github.com:example/niwa.git", "github.com/example/niwa"],
-    ["https://github.com/example/niwa", "github.com/example/niwa"],
-    ["https://github.com/example/niwa.git/", "github.com/example/niwa"],
-    ["https://oauth2:glpat-SECRET@gitlab.example.com/acme/front/monorepo.git", "gitlab.example.com/acme/front/monorepo"],
+    ["git@github.com:Acme/niwa.git", "github.com/acme/niwa"],
+    ["https://github.com/Acme/niwa", "github.com/acme/niwa"],
+    ["https://github.com/Acme/niwa.git/", "github.com/acme/niwa"],
+    ["https://oauth2:glpat-SECRET@gitlab.corp.example/team/front/monorepo.git", "gitlab.corp.example/team/front/monorepo"],
     ["https://user@github.com/o/r?token=SECRET#x", "github.com/o/r"],
     ["ssh://git@host.example:2222/group/sub/repo.git", "host.example/group/sub/repo"],
-    ["git@github.com:example/example.github.io.git", "github.com/example/example.github.io"],
-    ["/Users/alice/Repo/x", undefined],
+    ["git@github.com:Acme/acme.github.io.git", "github.com/acme/acme.github.io"],
+    ["/srv/git/x", undefined],
     ["../x", undefined],
-    ["file:///Users/alice/x.git", undefined],
+    ["file:///srv/git/x.git", undefined],
     ["~/x", undefined],
     ["https://github.com/o/r|x", undefined],
     // No secret whatever the shape of the URL.
@@ -58,9 +58,9 @@ describe("repo identity", () => {
     expect(repoIdentity(dir)).toEqual({ id: "github.com/other/up", label: "github.com/other/up" });
     git(dir, "remote", "add", "fork", "git@github.com:Me/Fork.git");
     expect(repoIdentity(dir)).toMatchObject({ id: `local:${root.slice(0, 12)}` }); // two remotes, no origin: no guess
-    git(dir, "remote", "add", "origin", "https://github.com/example/Niwa.git");
-    expect(repoIdentity(dir)).toMatchObject({ id: "github.com/example/niwa" });
-    git(dir, "remote", "set-url", "origin", "/Users/alice/Repo/niwa");
+    git(dir, "remote", "add", "origin", "https://github.com/Acme/Niwa.git");
+    expect(repoIdentity(dir)).toMatchObject({ id: "github.com/acme/niwa" });
+    git(dir, "remote", "set-url", "origin", "/srv/git/niwa");
     expect(repoIdentity(dir)).toMatchObject({ id: `local:${root.slice(0, 12)}` });
   });
 
@@ -96,5 +96,12 @@ describe("repo identity", () => {
 describe("machine identity", () => {
   test("machine:<slug>, lower case, no space nor separator", () => {
     expect((machineIdentity() as { id: string }).id).toMatch(/^machine:[a-z0-9-]+$/);
+    expect(machineIdentity("Test Studio")).toEqual({ id: "machine:test-studio", label: "machine:test-studio" });
+  });
+
+  test("without a macOS LocalHostName, falls back on the host name", () => {
+    const fallback = (machineIdentity("") as { id: string }).id;
+    expect(fallback).toMatch(/^machine:[a-z0-9-]+$/);
+    expect(fallback).not.toBe("machine:");
   });
 });

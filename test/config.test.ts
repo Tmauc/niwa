@@ -1,0 +1,202 @@
+import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { loadCatalog } from "../src/catalog";
+import { ConfigError, applyIgnores, configPath, loadConfig, parseConfig, today } from "../src/config";
+import type { CheckResult } from "../src/run";
+import { cli, tempDir, tree } from "./helpers";
+
+const catalog = loadCatalog();
+const parse = (raw: unknown) => parseConfig(raw, catalog);
+
+describe("config file", () => {
+  test("path: --config, else NIWA_CONFIG, else XDG_CONFIG_HOME or ~/.config", () => {
+    expect(configPath("/a.json", { NIWA_CONFIG: "/b.json" })).toEqual({ path: "/a.json", explicit: true });
+    expect(configPath(undefined, { NIWA_CONFIG: "/b.json" })).toEqual({ path: "/b.json", explicit: true });
+    expect(configPath(undefined, { XDG_CONFIG_HOME: "/x" })).toEqual({ path: "/x/niwa/config.json", explicit: false });
+    expect(configPath(undefined, {}).path).toEndWith(join(".config", "niwa", "config.json"));
+    // --config "" is refused, not silently replaced by the default path
+    expect(() => configPath("", { NIWA_CONFIG: "/a.json" })).toThrow("--config: empty path");
+    // Bun starts in niwa's folder, so a relative path is resolved against the folder niwa was called from.
+    expect(configPath("cfg.json", { NIWA_CWD: "/work" }).path).toBe(join("/work", "cfg.json"));
+    expect(configPath(undefined, { NIWA_CONFIG: "../c.json", NIWA_CWD: "/work/repo" }).path).toBe(join("/work", "c.json"));
+  });
+
+  test("absent: empty config at the default path, an error when given explicitly", () => {
+    const missing = join(tempDir(), "config.json");
+    expect(loadConfig(missing, false, catalog)).toEqual({ config: { roots: [], kata: {}, ignore: [] }, file: null });
+    expect(() => loadConfig(missing, true, catalog)).toThrow(ConfigError);
+  });
+
+  test("valid: roots expanded, kata ids normalized, params and ignores kept", () => {
+    const config = parse({
+      roots: ["/srv/code", "~/code"],
+      kata: { k001: { minReleaseAgeDays: 14, checks: ["js"] }, K011: { enabled: false } },
+      ignore: [{ kata: "K001", rule: "DEPS-BOT", path: ".github/", reason: "Renovate", until: "2030-01-31" }],
+    });
+    expect(config.roots[0]).toBe("/srv/code");
+    expect(config.roots[1]).toEndWith(join("", "code"));
+    expect(config.kata).toEqual({ K001: { enabled: true, params: { minReleaseAgeDays: 14, checks: ["js"] } }, K011: { enabled: false, params: {} } });
+    expect(config.ignore).toEqual([{ kata: "K001", rule: "DEPS-BOT", path: ".github", reason: "Renovate", until: "2030-01-31" }]);
+    expect(parse({ kata: { K011: { commands: { gh: ["workflow run"] } } } }).kata.K011?.params).toEqual({ commands: { gh: ["workflow run"] } });
+    // A leading ./ is dropped, as finding paths have none.
+    expect(parse({ ignore: [{ kata: "K001", path: "./.github/workflows", reason: "r" }] }).ignore[0]?.path).toBe(".github/workflows");
+  });
+
+  test.each([
+    ["not an object", [], "JSON object expected"],
+    ["unknown top-level key", { profiles: {} }, "profiles: unknown key"],
+    ["roots not a list", { roots: "/x" }, "roots: list"],
+    ["relative root", { roots: ["code"] }, "roots[0]: absolute path"],
+    ["unknown kata", { kata: { K999: {} } }, "kata.K999: unknown kata"],
+    ["enabled not a boolean", { kata: { K001: { enabled: "no" } } }, "kata.K001.enabled"],
+    ["unknown param", { kata: { K001: { minAge: 3 } } }, "kata.K001.minAge: unknown parameter"],
+    ["param of the wrong type", { kata: { K001: { minReleaseAgeDays: "7" } } }, "kata.K001.minReleaseAgeDays: same type"],
+    ["negative number", { kata: { K001: { minReleaseAgeDays: -5 } } }, "kata.K001.minReleaseAgeDays"],
+    ["fractional number", { kata: { K001: { minReleaseAgeDays: 1.5 } } }, "kata.K001.minReleaseAgeDays"],
+    ["blank text in a map", { kata: { K011: { commands: { git: ["  "] } } } }, "kata.K011.commands"],
+    ["ignore path / hides everything", { ignore: [{ kata: "K011", path: "/", reason: "r" }] }, "ignore[0].path: precise path"],
+    ["ignore path .", { ignore: [{ kata: "K011", path: "./", reason: "r" }] }, "ignore[0].path: precise path"],
+    ["empty key in a map param", { kata: { K011: { commands: { "": ["push"] } } } }, "kata.K011.commands"],
+    ["list param with a wrong element", { kata: { K001: { checks: ["js", 3] } } }, "kata.K001.checks"],
+    ["map param with a wrong value", { kata: { K011: { commands: { gh: "pr create" } } } }, "kata.K011.commands"],
+    ["ignore not a list", { ignore: {} }, "ignore: list"],
+    ["ignore without reason", { ignore: [{ kata: "K001" }] }, "ignore[0].reason"],
+    ["ignore with an unknown key", { ignore: [{ kata: "K001", reason: "r", rules: "X" }] }, "ignore[0].rules: unknown key"],
+    ["ignore of an unknown kata", { ignore: [{ kata: "K999", reason: "r" }] }, "ignore[0].kata: unknown kata"],
+    ["ignore with a bad date", { ignore: [{ kata: "K001", reason: "r", until: "2030-02-30" }] }, "ignore[0].until: date"],
+  ])("invalid: %s", (_, raw, message) => {
+    expect(() => parse(raw)).toThrow(message);
+  });
+
+  test("invalid JSON is a config error naming the file", () => {
+    const file = join(tree(tempDir(), { "c.json": "{ roots: " }), "c.json");
+    expect(() => loadConfig(file, true, catalog)).toThrow(/c\.json: unreadable JSON/);
+  });
+});
+
+describe("ignores", () => {
+  const finding = (rule: string, path?: string) => ({ rule, message: "m", ...(path ? { path } : {}), key: `id|K001|${rule}|${path ?? ""}|` });
+  const result: CheckResult = { kata: "K001", target: "/r", identity: "id", status: "findings", findings: [finding("CI-PIN", ".github/workflows/ci.yml"), finding("JS-AGE", "package.json")] };
+
+  test("an active ignore moves matching findings to ignored, with its reason", () => {
+    const out = applyIgnores(result, [{ kata: "K001", path: ".github", reason: "CI tierce", until: "2026-12-31" }], "2026-12-31");
+    expect(out.findings.map((f) => f.rule)).toEqual(["JS-AGE"]);
+    expect(out.ignored).toEqual([{ ...finding("CI-PIN", ".github/workflows/ci.yml"), reason: "CI tierce" }]);
+    expect(out.expiredIgnores).toBeUndefined();
+    const all = applyIgnores(result, [{ kata: "K001", reason: "archived repository" }]);
+    expect(all).toMatchObject({ status: "ok", findings: [] });
+    expect(applyIgnores(result, [{ kata: "K011", reason: "other kata" }]).findings).toHaveLength(2);
+    expect(applyIgnores(result, [{ kata: "K001", path: ".git", reason: "partial prefix" }]).findings).toHaveLength(2);
+    // An ignore can target one repository by its identity
+    expect(applyIgnores(result, [{ kata: "K001", identity: "id", reason: "this repository" }]).findings).toHaveLength(0);
+    expect(applyIgnores(result, [{ kata: "K001", identity: "github.com/acme/other", reason: "other repository" }]).findings).toHaveLength(2);
+    // Windows separators in a finding path match too.
+    const win = { ...result, findings: [finding("CI-PIN", ".github\\workflows\\ci.yml")] };
+    expect(applyIgnores(win, [{ kata: "K001", path: ".github", reason: "r" }]).findings).toHaveLength(0);
+  });
+
+  test("an expired ignore no longer applies and is reported", () => {
+    const expired = { kata: "K001", rule: "JS-AGE", reason: "migration en cours", until: "2026-12-08" };
+    const out = applyIgnores(result, [expired], "2026-12-09");
+    expect(out.status).toBe("findings");
+    expect(out.findings).toHaveLength(2);
+    expect(out.expiredIgnores).toEqual([expired]);
+  });
+});
+
+describe("CLI with a config", () => {
+  const repo = () => {
+    const dir = tree(tempDir(), { "package.json": "{}" });
+    Bun.spawnSync(["git", "init", "-q", dir]);
+    Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", "https://github.com/acme/demo.git"]);
+    return dir;
+  };
+  const withConfig = (config: unknown) => join(tree(tempDir(), { "config.json": JSON.stringify(config) }), "config.json");
+
+  test("without config: works, and says only the machine and the target repo are inspected", () => {
+    const { code, out, err } = cli(["check", "--json"], tempDir());
+    expect(code).toBe(0);
+    expect(JSON.parse(out).map((r: CheckResult) => r.status)).toEqual(["skipped", "ok"]);
+    expect(err).toContain("no config");
+  });
+
+  test("an invalid config exits 2 with a clear message, from --config or NIWA_CONFIG", () => {
+    const bad = withConfig({ roots: "/x" });
+    expect(cli(["check", "--config", bad])).toMatchObject({ code: 2, err: expect.stringContaining("roots: list of folders expected") });
+    expect(cli(["check"], process.cwd(), { NIWA_CONFIG: bad }).code).toBe(2);
+    expect(cli(["check", "--config", "/no/such/config.json"]).code).toBe(2);
+  });
+
+  test("a config under the simulated ~/.config is found", () => {
+    const home = tree(tempDir(), { ".config/niwa/config.json": JSON.stringify({ kata: { K011: { enabled: false } } }) });
+    const { out } = cli(["check", "K011", "--json"], tempDir(), {}, home);
+    expect(JSON.parse(out)[0]).toMatchObject({ status: "skipped", reason: "disabled in the config" });
+  });
+
+  test("params reach the kata; active ignores give exit 0, expired ones are reported", () => {
+    const dir = repo();
+    const base = { kata: { K001: { checks: ["js"] } } };
+    const plain = cli(["check", "K001", "--repo", dir, "--json", "--config", withConfig(base)]);
+    expect(plain.code).toBe(1);
+    expect(new Set(JSON.parse(plain.out)[0].findings.map((f: { rule: string }) => f.rule))).toEqual(new Set(["JS-LOCK", "JS-PIN", "JS-NPM", "JS-NODE", "JS-AGE"]));
+
+    const active = cli(["check", "K001", "--repo", dir, "--json", "--config", withConfig({ ...base, ignore: [{ kata: "K001", reason: "demo", until: "2999-12-31" }] })]);
+    expect(active.code).toBe(0);
+    expect(JSON.parse(active.out)[0]).toMatchObject({ status: "ok", findings: [] });
+    expect(JSON.parse(active.out)[0].ignored).toHaveLength(5);
+
+    const expired = cli(["check", "K001", "--repo", dir, "--config", withConfig({ ...base, ignore: [{ kata: "K001", reason: "demo", until: "2000-01-01" }] })]);
+    expect(expired.code).toBe(1);
+    expect(expired.out).toContain("ignore expired on 2000-01-01");
+  });
+
+  test("a missing root makes K011 an error (exit 3), never a silent ok", () => {
+    const { code, out } = cli(["check", "K011", "--json", "--config", withConfig({ roots: ["/no/such/root"] })], tempDir());
+    expect(code).toBe(3);
+    expect(JSON.parse(out)[0]).toMatchObject({ status: "error", error: expect.stringContaining("missing or unreadable root: /no/such/root") });
+  });
+
+  test("an unknown K001 family is an error, not a silent cut; list works with a broken config", () => {
+    const { code, out } = cli(["check", "K001", "--repo", repo(), "--json", "--config", withConfig({ kata: { K001: { checks: ["pyton"] } } })]);
+    expect(code).toBe(3);
+    expect(JSON.parse(out)[0].error).toContain("unknown family pyton");
+    expect(cli(["list", "--config", withConfig({ roots: "/x" })]).code).toBe(0);
+  });
+
+  test("today is the local date as YYYY-MM-DD", () => {
+    expect(today(new Date(2026, 0, 5, 23, 59))).toBe("2026-01-05");
+  });
+
+  test("K011 reads project settings under the configured roots only", () => {
+    const home = tree(tempDir(), {
+      ".claude/settings.json": JSON.stringify({ permissions: { ask: [] } }),
+      "code/app/.claude/settings.local.json": JSON.stringify({ permissions: { allow: ["Bash(git push:*)"] } }),
+    });
+    const rules = (config: unknown) => JSON.parse(cli(["check", "K011", "--json", "--config", withConfig(config)], tempDir(), {}, home).out)[0].findings.map((f: { rule: string; path: string }) => `${f.rule} ${f.path}`);
+    expect(rules({})).toEqual(["CLAUDE-NO-ASK-PUSH .claude/settings.json"]);
+    expect(rules({ roots: ["~/code"] })).toEqual(["CLAUDE-NO-ASK-PUSH .claude/settings.json", "CLAUDE-ALLOW code/app/.claude/settings.local.json"]);
+  });
+
+  test("text output: a summary per severity and per file, high in detail; --verbose shows all; JSON keeps every finding", () => {
+    const allow = ["Bash(git push:*)", "Bash(npx tsc:*)", 'Bash(echo "a;b")'];
+    const home = tree(tempDir(), { ".claude/settings.json": JSON.stringify({ permissions: { allow, ask: ["Bash(git push origin:*)"] } }) });
+    const run = (...args: string[]) => cli(["check", "K011", ...args], tempDir(), {}, home);
+    const { code, out } = run();
+    expect(code).toBe(1);
+    expect(out).toContain("(4: high 1, medium 1, low 2)");
+    expect(out).toContain("      .claude/settings.json  4 (high 1, medium 1, low 2)");
+    expect(out).toContain("CLAUDE-ALLOW [high] .claude/settings.json:1");
+    expect(out).not.toContain("[medium]");
+    expect(out).not.toContain("[low]");
+    expect(out).toContain("3 findings not detailed (medium 1, low 2): --verbose");
+    const verbose = run("--verbose").out;
+    for (const level of ["[high]", "[medium]", "[low]"]) expect(verbose).toContain(level);
+    expect(verbose).not.toContain("by file");
+    expect(run("-v").out).toBe(verbose);
+    const json = JSON.parse(run("--json").out)[0].findings;
+    expect(json.map((f: { severity: string }) => f.severity)).toEqual(["high", "medium", "low", "low"]);
+    expect(Object.keys(json[0]).sort()).toEqual(["id", "key", "line", "message", "path", "rule", "severity"]);
+    // minSeverity from the config.
+    expect(JSON.parse(cli(["check", "K011", "--json", "--config", withConfig({ kata: { K011: { minSeverity: "medium" } } })], tempDir(), {}, home).out)[0].findings).toHaveLength(2);
+  });
+});

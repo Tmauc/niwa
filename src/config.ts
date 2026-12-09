@@ -1,0 +1,188 @@
+// User config: optional, minimal, strictly validated. Read only: niwa never creates or edits it.
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import { type Kata, findKata } from "./catalog";
+import type { CheckResult, Finding } from "./run";
+
+export interface Ignore {
+  kata: string;
+  /** Target identity (github.com/acme/app, machine:x): the ignore applies to that target only. */
+  identity?: string;
+  rule?: string;
+  path?: string;
+  reason: string;
+  /** Last day (YYYY-MM-DD, inclusive) the ignore applies. */
+  until?: string;
+}
+
+export interface Config {
+  /** Absolute folders where repositories (and their agent settings) are looked for. */
+  roots: string[];
+  /** Per kata (upper-case id): enabled, and parameter overrides. */
+  kata: Record<string, { enabled: boolean; params: Record<string, unknown> }>;
+  ignore: Ignore[];
+}
+
+export class ConfigError extends Error {}
+
+export const EMPTY_CONFIG: Config = { roots: [], kata: {}, ignore: [] };
+
+/**
+ * --config, else NIWA_CONFIG, else $XDG_CONFIG_HOME/niwa/config.json (~/.config by default). A
+ * relative path is resolved against the folder niwa was called from (NIWA_CWD, set by the launcher).
+ */
+export function configPath(flag: string | undefined, env = process.env): { path: string; explicit: boolean } {
+  if (flag !== undefined && flag.trim() === "") throw new ConfigError("--config: empty path");
+  const given = flag ?? env.NIWA_CONFIG;
+  if (given) return { path: resolve(env.NIWA_CWD || process.cwd(), given), explicit: true };
+  return { path: join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "niwa", "config.json"), explicit: false };
+}
+
+const typeName = (v: unknown) => (Array.isArray(v) ? "array" : v === null ? "null" : typeof v);
+const isObject = (v: unknown): v is Record<string, unknown> => typeName(v) === "object";
+
+/**
+ * Same JSON shape as the default: arrays by their first element, objects as maps by their first
+ * value. A text must not be blank; a number must be a non-negative integer when the default is one.
+ */
+function sameShape(value: unknown, sample: unknown): boolean {
+  if (typeName(value) !== typeName(sample)) return false;
+  if (typeof value === "string") return value.trim() !== "";
+  if (typeof value === "number") return !(Number.isInteger(sample) && (sample as number) >= 0) || (Number.isInteger(value) && value >= 0);
+  if (Array.isArray(sample)) return sample.length === 0 || (value as unknown[]).every((v) => sameShape(v, sample[0]));
+  if (isObject(sample)) {
+    const first = Object.values(sample)[0];
+    return first === undefined || Object.entries(value as object).every(([k, v]) => k.trim() !== "" && sameShape(v, first));
+  }
+  return true;
+}
+
+function validDate(s: string): boolean {
+  const d = new Date(`${s}T00:00:00Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);
+}
+
+/** Validates a parsed config against the catalog: unknown key or wrong type throws ConfigError. */
+export function parseConfig(raw: unknown, catalog: Kata[]): Config {
+  const fail = (where: string, what: string): never => {
+    throw new ConfigError(`${where}: ${what}`);
+  };
+  const onlyKeys = (obj: Record<string, unknown>, allowed: string[], where: string) => {
+    for (const k of Object.keys(obj)) if (!allowed.includes(k)) fail(where ? `${where}.${k}` : k, `unknown key (expected: ${allowed.join(", ")})`);
+  };
+  const kataId = (id: unknown, where: string) =>
+    (typeof id === "string" && findKata(catalog, id)?.id) || fail(where, `unknown kata: ${JSON.stringify(id)}`);
+  const text = (v: unknown, where: string) => (typeof v === "string" && v.trim() !== "" ? v : fail(where, "non-blank text expected"));
+
+  if (!isObject(raw)) return fail("config", "JSON object expected");
+  onlyKeys(raw, ["roots", "kata", "ignore"], "");
+  const config: Config = { roots: [], kata: {}, ignore: [] };
+
+  if (raw.roots !== undefined) {
+    if (!Array.isArray(raw.roots)) fail("roots", "list of folders expected");
+    config.roots = (raw.roots as unknown[]).map((r, i) => {
+      const root = text(r, `roots[${i}]`);
+      const expanded = root === "~" ? homedir() : root.startsWith("~/") ? join(homedir(), root.slice(2)) : root;
+      return isAbsolute(expanded) ? expanded : fail(`roots[${i}]`, `absolute path or path starting with ~/ expected: ${root}`);
+    });
+  }
+
+  if (raw.kata !== undefined) {
+    if (!isObject(raw.kata)) fail("kata", "object expected ({ \"K001\": { ... } })");
+    for (const [key, value] of Object.entries(raw.kata as object)) {
+      const id = kataId(key, `kata.${key}`);
+      const defaults = findKata(catalog, id)!.params;
+      if (!isObject(value)) fail(`kata.${key}`, "object expected");
+      const { enabled = true, ...params } = value as Record<string, unknown>;
+      if (typeof enabled !== "boolean") fail(`kata.${key}.enabled`, "true or false expected");
+      for (const [name, v] of Object.entries(params)) {
+        const where = `kata.${key}.${name}`;
+        if (!Object.hasOwn(defaults, name)) fail(where, `unknown parameter (parameters of ${id}: ${Object.keys(defaults).join(", ") || "none"})`);
+        if (!sameShape(v, defaults[name])) fail(where, `same type as the default value (${JSON.stringify(defaults[name])}), without empty text or negative number`);
+      }
+      config.kata[id] = { enabled: enabled as boolean, params };
+    }
+  }
+
+  if (raw.ignore !== undefined) {
+    if (!Array.isArray(raw.ignore)) fail("ignore", "list expected");
+    config.ignore = (raw.ignore as unknown[]).map((entry, i) => {
+      const where = `ignore[${i}]`;
+      if (!isObject(entry)) fail(where, "object expected");
+      const e = entry as Record<string, unknown>;
+      onlyKeys(e, ["kata", "identity", "rule", "path", "reason", "until"], where);
+      const ignore: Ignore = { kata: kataId(e.kata, `${where}.kata`), reason: text(e.reason, `${where}.reason`) };
+      if (e.identity !== undefined) ignore.identity = text(e.identity, `${where}.identity`);
+      if (e.rule !== undefined) ignore.rule = text(e.rule, `${where}.rule`);
+      if (e.path !== undefined) {
+        // A precise file or folder: "/", "." or "~" would hide every finding.
+        const path = slashes(text(e.path, `${where}.path`)).replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+        if (["", ".", "~"].includes(path)) fail(`${where}.path`, `precise path expected (file or folder), not ${JSON.stringify(e.path)}`);
+        ignore.path = path;
+      }
+      if (e.until !== undefined) {
+        if (typeof e.until !== "string" || !validDate(e.until)) fail(`${where}.until`, "date expected as YYYY-MM-DD");
+        ignore.until = e.until as string;
+      }
+      return ignore;
+    });
+  }
+  return config;
+}
+
+/** The config at `path`; none (EMPTY_CONFIG, file null) when the default path does not exist. */
+export function loadConfig(path: string, explicit: boolean, catalog: Kata[]): { config: Config; file: string | null } {
+  if (!existsSync(path)) {
+    if (explicit) throw new ConfigError(`config not found: ${path}`);
+    return { config: EMPTY_CONFIG, file: null };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new ConfigError(`config ${path}: unreadable JSON (${(error as Error).message})`);
+  }
+  try {
+    return { config: parseConfig(raw, catalog), file: path };
+  } catch (error) {
+    throw new ConfigError(`config ${path}: ${(error as Error).message}`);
+  }
+}
+
+/** Local date as YYYY-MM-DD. */
+export function today(d = new Date()): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
+
+/** Paths compared with / whatever the OS. */
+const slashes = (p: string) => p.replaceAll("\\", "/");
+
+const matches = (i: Ignore, f: Finding, identity: string | null) => {
+  const path = slashes(f.path ?? "");
+  return (
+    (i.identity === undefined || i.identity === identity) &&
+    (i.rule === undefined || i.rule === f.rule) &&
+    (i.path === undefined || path === i.path || path.startsWith(`${i.path}/`))
+  );
+};
+
+/**
+ * Moves the findings an active ignore covers to `ignored`; an expired ignore (until < day)
+ * no longer applies and is listed in `expiredIgnores`.
+ */
+export function applyIgnores(result: CheckResult, ignores: Ignore[], day = today()): CheckResult {
+  const own = ignores.filter((i) => i.kata === result.kata);
+  const active = own.filter((i) => !i.until || i.until >= day);
+  const expired = own.filter((i) => i.until && i.until < day);
+  const findings: CheckResult["findings"] = [];
+  const ignored: NonNullable<CheckResult["ignored"]> = [];
+  for (const f of result.findings) {
+    const by = active.find((i) => matches(i, f, result.identity));
+    if (by) ignored.push({ ...f, reason: by.reason });
+    else findings.push(f);
+  }
+  const status = result.status === "findings" && findings.length === 0 ? "ok" : result.status;
+  return { ...result, status, findings, ...(ignored.length ? { ignored } : {}), ...(expired.length ? { expiredIgnores: expired } : {}) };
+}
