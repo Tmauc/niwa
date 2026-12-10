@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_DEPTH, findRepos, uniqueRepos } from "../src/discover";
 import { cli, git, repo, tempDir, tree } from "./helpers";
@@ -55,5 +56,66 @@ describe("discovery depth", () => {
     repo({}, undefined, deep(MAX_DEPTH));
     repo({}, undefined, join(root, "x", ...Array.from({ length: MAX_DEPTH }, (_, i) => `e${i}`)));
     expect(findRepos([root])).toEqual([deep(MAX_DEPTH)]);
+  });
+});
+
+describe("exclusions", () => {
+  const names = (root: string, exclude: string[]) => findRepos([root], exclude).map((d) => d.slice(root.length + 1));
+
+  test("an excluded folder is neither listed nor entered", () => {
+    const root = roots();
+    expect(names(root, [join(root, "c")])).toEqual(["a", "group/b", "wt"]);
+    expect(names(root, [join(root, "group")])).toEqual(["a", "c", "wt"]);
+    expect(names(root, [root])).toEqual([]);
+  });
+
+  test("a folder under an exclusion is left out, a sibling with the same prefix is not", () => {
+    const root = tempDir();
+    for (const dir of ["old/x/app", "old/y/lib", "older/app"]) repo({}, undefined, join(root, dir));
+    expect(names(root, [join(root, "old")])).toEqual(["older/app"]);
+    expect(names(root, [join(root, "old", "x")])).toEqual(["old/y/lib", "older/app"]);
+  });
+
+  test("an exclusion through a symbolic link excludes the real folder, and a root through a link is compared on its real path", () => {
+    const root = tempDir();
+    repo({}, undefined, join(root, "work", "other", "app"));
+    repo({}, undefined, join(root, "work", "mine"));
+    symlinkSync(join(root, "work", "other"), join(root, "link"));
+    expect(names(join(root, "work"), [join(root, "link")])).toEqual(["mine"]);
+    symlinkSync(join(root, "work"), join(root, "work-link"));
+    expect(findRepos([join(root, "work-link")], [join(root, "work", "other")])).toEqual([join(root, "work-link", "mine")]);
+  });
+
+  test("a missing exclusion has no effect", () => {
+    const root = roots();
+    expect(names(root, [join(root, "missing"), "/no/such/folder"])).toEqual(["a", "c", "group/b", "wt"]);
+  });
+
+  test("--repo and the folder called from are checked even under an exclusion; the others under it are not", () => {
+    const root = roots();
+    const config = join(tree(tempDir(), { "config.json": JSON.stringify({ roots: [root], exclude: [join(root, "c")] }) }), "config.json");
+    const ids = (args: string[], from = tempDir()) => JSON.parse(cli(["check", "K004", "--json", "--config", config, ...args], from).out).map((r: { target: string }) => r.target);
+    // wt, a worktree of c outside the exclusion, is a folder of its own: still checked.
+    expect(ids([])).toEqual([join(root, "a"), join(root, "wt")]);
+    expect(ids(["--repo", join(root, "c")])).toEqual([join(root, "c")]);
+    // The folder called from comes as a real path (/private/var on macOS).
+    expect(ids([], join(root, "c"))).toEqual([realpathSync(join(root, "c")), join(root, "a")]);
+  });
+
+  test("a missing exclusion with .. excludes nothing", () => {
+    const root = roots();
+    expect(names(root, ["/nonexistent/..", `${root}/nope/..`])).toEqual(["a", "c", "group/b", "wt"]);
+  });
+
+  test("--repo under an exclusion is checked, its sibling under the same exclusion is not", () => {
+    const root = tempDir();
+    repo({ "x.txt": "x" }, "git@github.com:acme/a.git", join(root, "a"));
+    const one = repo({ "x.txt": "x" }, "git@github.com:acme/one.git", join(root, "ex", "one"));
+    repo({ "x.txt": "x" }, "git@github.com:acme/two.git", join(root, "ex", "two"));
+    const config = join(tree(tempDir(), { "config.json": JSON.stringify({ roots: [root], exclude: [join(root, "ex")] }) }), "config.json");
+    const ids = (args: string[], from = tempDir()) => JSON.parse(cli(["check", "K004", "--json", "--config", config, ...args], from).out).map((r: { target: string }) => r.target);
+    expect(ids([])).toEqual([join(root, "a")]);
+    expect(ids(["--repo", one])).toEqual([one]);
+    expect(ids([], one)).toEqual([realpathSync(one), join(root, "a")]);
   });
 });

@@ -47,7 +47,7 @@ const targetFor = (kata: Kata, repo: string | undefined) => (kata.scopes[0] === 
 function repoTargets(config: Config, repo: string | undefined) {
   const named = repoTarget(repo);
   if (repo) return named ? [{ dir: named }] : [];
-  return uniqueRepos([...(named ? [named] : []), ...findRepos(config.roots)]);
+  return uniqueRepos([...(named ? [named] : []), ...findRepos(config.roots, config.exclude)]);
 }
 
 /** Runs the tasks, at most `size` at a time; results in the order of the tasks. */
@@ -68,7 +68,8 @@ const isMap = (v: unknown) => typeof v === "object" && v !== null && !Array.isAr
 
 /**
  * Parameters a kata script receives: kata.json defaults, overridden by the config (an object
- * parameter is merged key by key, anything else replaced), plus the roots to search.
+ * parameter is merged key by key, anything else replaced), plus the roots to search, the folders
+ * excluded under them and the repository named or called from (`repo`: read even when excluded).
  */
 function paramsFor(kata: Kata, config: Config, repo: string | undefined): Record<string, unknown> {
   const params = { ...kata.params };
@@ -76,8 +77,9 @@ function paramsFor(kata: Kata, config: Config, repo: string | undefined): Record
     params[name] = isMap(value) && isMap(params[name]) ? { ...(params[name] as object), ...(value as object) } : value;
   }
   // The targeted repository counts as a root, so its own agent settings are read too.
-  const roots = [...new Set([...config.roots, ...[repoTarget(repo)].filter((r) => r !== undefined)])];
-  return { ...params, roots };
+  const target = repoTarget(repo);
+  const roots = [...new Set([...config.roots, ...(target ? [target] : [])])];
+  return { ...params, roots, exclude: config.exclude, ...(target ? { repo: target } : {}) };
 }
 
 /** Detailed by default: critical and high; medium and low only with --verbose, else summed up. */

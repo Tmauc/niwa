@@ -470,6 +470,43 @@ describe("hostile history, diff and report", () => {
     }
   });
 
+  test("exclude: a repository excluded is notRechecked, never resolved; only K011 counts it as a configChange", () => {
+    const work = join(tempDir(), "work");
+    const { root, write, niwa, report } = configured([work]);
+    const proj = repo({}, "git@github.com:acme/proj.git", join(work, "proj"));
+    repo({}, "git@github.com:acme/other.git", join(work, "other"));
+    tree(proj, bare);
+    expect(niwa(root, "check", "K001", "K011", "--save").code).toBe(1);
+    // An empty exclusion list changes nothing; one outside the roots is a configChange for K011 (a linked .claude may point there).
+    write({ exclude: [] });
+    niwa(root, "check", "K001", "K011", "--save");
+    expect(report().configChanges).toEqual([]);
+    write({ exclude: [join(root, "elsewhere")] });
+    niwa(root, "check", "K001", "K011", "--save");
+    expect(report().configChanges).toEqual([{ kata: "K011" }]);
+    write({ exclude: [proj] });
+    expect(niwa(root, "check", "K001", "K011", "--save").code).toBe(0);
+    const d = report();
+    expect(d.resolved).toEqual([]);
+    expect(d.notRechecked.length).toBeGreaterThan(0);
+    expect(d.notRechecked.every((x: { identity: string }) => x.identity === "github.com/acme/proj")).toBe(true);
+    expect(d.configChanges).toEqual([{ kata: "K011" }]);
+  });
+
+  test("an exclusion added inside a --repo that is under another exclusion is a configChange, never a resolved", () => {
+    const work = join(tempDir(), "work");
+    const { root, write, niwa, report } = configured([work], { exclude: [join(work, "other")] });
+    const app = repo({}, "git@github.com:acme/app.git", join(work, "other", "app"));
+    tree(app, { ".claude/settings.json": JSON.stringify({ permissions: { ask: ["Bash(git push:*)"] } }), "sub/.claude/settings.json": JSON.stringify({ permissions: { allow: ["Bash(vercel:*)"] } }) });
+    niwa(root, "check", "K011", "--repo", app, "--save");
+    write({ exclude: [join(work, "other"), join(app, "sub")] });
+    niwa(root, "check", "K011", "--repo", app, "--save");
+    const d = report();
+    expect(d.configChanges).toEqual([{ kata: "K011" }]);
+    expect(d.resolved).toEqual([]);
+    expect(d.notRechecked.map((x: { path: string }) => x.path)).toEqual([join(app, "sub", ".claude", "settings.json")]);
+  });
+
   test("changing minSeverity is a configChange; gone findings are not rechecked", () => {
     const { root, home, write, niwa, report } = configured([]);
     tree(home, { ".claude/settings.json": JSON.stringify({ permissions: { allow: ["Bash(git push:*)"] } }) });

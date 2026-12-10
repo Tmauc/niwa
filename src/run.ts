@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { Kata, Scope } from "./catalog";
 import type { Ignore } from "./config";
 import { type Identity, machineIdentity, repoIdentity } from "./identity";
+import { excluded, realPath, within } from "./kit";
 import { clean } from "./redact";
 
 export const SEVERITIES = ["critical", "high", "medium", "low"] as const;
@@ -145,29 +146,25 @@ export const fingerprint = (params: Record<string, unknown>) =>
     .slice(0, 16);
 
 /**
- * What a check verifies on a target: its parameters, never the roots (which targets are checked is
- * told by their identity, a target missing is not rechecked), unless the kata reads files under them
- * (K011): then the roots, links resolved (the folder called from is a real path, a root may go through
- * a link: /var and /private/var on macOS), sorted, a root inside another dropped (it adds no folder to
- * read), so that running from a repository already under the roots changes nothing.
+ * What a check verifies on a target: its parameters, never the roots nor the exclusions (which targets
+ * are checked is told by their identity, a target missing is not rechecked), unless the kata reads
+ * files under them (K011): then the folders read, real paths (the folder called from is a real path, a
+ * root may go through a link: /var and /private/var on macOS), sorted, a root inside another or under
+ * an exclusion dropped, so that running from a repository already under the roots changes nothing; the
+ * repository named or called from kept when under an exclusion (it is read anyway); and every exclusion,
+ * real paths, sorted (none: no key, as before). An exclusion that changes nothing read still counts:
+ * at worst a configChange (findings not rechecked), never a finding resolved by mistake.
  */
 export function perimeter(kata: Kata, params: Record<string, unknown>): string {
-  const { roots, ...own } = params;
+  const { roots, exclude, repo, ...own } = params;
   if (!kata.readsRoots) return fingerprint(own);
-  const real = (r: string) => {
-    try {
-      return realpathSync(r);
-    } catch {
-      return r; // a missing root: K011 then errors anyway
-    }
-  };
-  const all = [...new Set(Array.isArray(roots) ? (roots as string[]).map(real) : [])].sort();
-  const inside = (r: string, p: string) => {
-    const rel = relative(p, r);
-    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
-  };
-  // ponytail: a root inside another is taken as read already; K011 skips node_modules and symlinked folders, so such a root may read a few more files.
-  return fingerprint({ ...own, roots: all.filter((r) => !all.some((p) => inside(r, p))) });
+  const real = (dirs: unknown) => [...new Set(Array.isArray(dirs) ? (dirs as string[]).map(realPath) : [])].sort();
+  const out = real(exclude);
+  const all = real(roots);
+  const explicit = typeof repo === "string" ? realPath(repo) : undefined;
+  const kept = explicit && excluded(explicit, out) ? [explicit] : [];
+  const read = [...all.filter((r) => !all.some((p) => p !== r && within(r, p)) && !excluded(r, out)), ...kept].sort();
+  return fingerprint({ ...own, roots: read, ...(out.length ? { exclude: out } : {}) });
 }
 
 /** Environment of a kata script: its parameters as JSON in NIWA_PARAMS, the part to check (machine or repo) in NIWA_SCOPE. */

@@ -1,7 +1,7 @@
 // Shared by the kata scripts: findings with clean texts, commands looked up on the PATH they are
 // given (tests pass fake ones), read-only git, and the entry point printing the result.
 import { accessSync, constants, type Dirent, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join, relative, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { Scope } from "./catalog";
 import { clean } from "./redact";
 import type { Finding, Severity } from "./run";
@@ -31,10 +31,10 @@ export const which = (name: string, env: Env, extra: string[] = []) =>
   Bun.which(name, { PATH: [env.PATH ?? "", ...extra].filter(Boolean).join(delimiter) }) ?? undefined;
 
 /** Runs a command found by `which`, never through a shell; undefined when it is absent. `code` is null when killed (timeout). */
-export function run(name: string, args: string[], env: Env, { extra = [], timeout = 20_000 }: { extra?: string[]; timeout?: number } = {}): { code: number | null; out: string } | undefined {
+export function run(name: string, args: string[], env: Env, { extra = [], timeout = 20_000, cwd }: { extra?: string[]; timeout?: number; cwd?: string } = {}): { code: number | null; out: string } | undefined {
   const bin = which(name, env, extra);
   if (!bin) return undefined;
-  const proc = Bun.spawnSync([bin, ...args], { env: env as Record<string, string>, stdout: "pipe", stderr: "pipe", timeout });
+  const proc = Bun.spawnSync([bin, ...args], { env: env as Record<string, string>, stdout: "pipe", stderr: "pipe", timeout, cwd });
   return { code: proc.signalCode ? null : proc.exitCode, out: proc.stdout.toString() };
 }
 
@@ -201,6 +201,28 @@ const realpath = (p: string) => {
     return undefined;
   }
 };
+
+/**
+ * The real path of the nearest existing ancestor (links resolved: /var is /private/var on macOS), then
+ * the rest as written: a missing folder under a link is compared where it would be. A path with a
+ * `.` or `..` segment is returned as written, never normalized lexically (Bun's realpathSync turns
+ * /nonexistent/.. into /): it then matches no real path (the config refuses such segments anyway).
+ */
+export function realPath(p: string): string {
+  if (p.split(/[\\/]/).some((s) => s === "." || s === "..")) return p;
+  const real = realpath(p);
+  if (real !== undefined) return real;
+  const parent = dirname(p);
+  if (parent === p) return p;
+  const base = realPath(parent);
+  return base.endsWith(sep) ? base + basename(p) : base + sep + basename(p);
+}
+
+/** Whether `dir` is `folder` or inside it, compared as written (real paths from realPath): no `..` resolved. */
+export const within = (dir: string, folder: string) => dir === folder || dir.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+
+/** Whether a real path is one of the excluded folders (real paths) or under one. */
+export const excluded = (dir: string, exclude: string[]) => exclude.some((e) => within(dir, e));
 
 /** The part a kata of both scopes checks, from NIWA_SCOPE (set by the runner); machine by default. */
 export const scopeOf = (env: Env): Scope => (env.NIWA_SCOPE === "repo" ? "repo" : "machine");

@@ -24,7 +24,7 @@ describe("config file", () => {
 
   test("absent: empty config at the default path, an error when given explicitly", () => {
     const missing = join(tempDir(), "config.json");
-    expect(loadConfig(missing, false, catalog)).toEqual({ config: { roots: [], kata: {}, ignore: [] }, file: null });
+    expect(loadConfig(missing, false, catalog)).toEqual({ config: { roots: [], exclude: [], kata: {}, ignore: [] }, file: null });
     expect(() => loadConfig(missing, true, catalog)).toThrow(ConfigError);
   });
 
@@ -44,8 +44,25 @@ describe("config file", () => {
     expect(parse({ ignore: [{ kata: "K001", path: "./.github/workflows", reason: "r" }] }).ignore[0]?.path).toBe(".github/workflows");
   });
 
+  test("valid: exclude, folders expanded like roots", () => {
+    expect(parse({ roots: ["~/Repo"], exclude: ["/srv/old", "~/Repo/other"] }).exclude).toEqual(["/srv/old", join(homedir(), "Repo", "other")]);
+    expect(parse({}).exclude).toEqual([]);
+    const file = join(tree(tempDir(), { "config.json": JSON.stringify({ exclude: ["old"] }) }), "config.json");
+    expect(cli(["check", "--config", file])).toMatchObject({ code: 2, err: expect.stringContaining("exclude[0]: absolute path") });
+  });
+
+  test("a . or .. segment in roots, exclude or stateDir is refused before any normalization (code 2)", () => {
+    for (const raw of [{ exclude: ["~/nope/.."] }, { exclude: ["/nonexistent/.."] }, { roots: ["/srv/./x"] }, { stateDir: "~/.." }]) expect(() => parse(raw)).toThrow("segment . or .. refused");
+    expect(parse({ exclude: ["~/..hidden", "/srv/x..y"] }).exclude).toEqual([join(homedir(), "..hidden"), "/srv/x..y"]);
+    const file = join(tree(tempDir(), { "config.json": JSON.stringify({ exclude: ["~/nope/.."] }) }), "config.json");
+    expect(cli(["check", "K011", "--json", "--config", file])).toMatchObject({ code: 2, err: expect.stringContaining("exclude[0]: segment . or .. refused") });
+  });
+
   test.each([
     ["not an object", [], "JSON object expected"],
+    ["exclude not a list", { exclude: "/x" }, "exclude: list of folders expected"],
+    ["relative exclude", { exclude: ["old"] }, "exclude[0]: absolute path"],
+    ["blank exclude", { exclude: ["/x", " "] }, "exclude[1]: non-blank text"],
     ["unknown top-level key", { profiles: {} }, "profiles: unknown key"],
     ["roots not a list", { roots: "/x" }, "roots: list"],
     ["relative root", { roots: ["code"] }, "roots[0]: absolute path"],

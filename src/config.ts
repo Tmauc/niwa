@@ -19,6 +19,8 @@ export interface Ignore {
 export interface Config {
   /** Absolute folders where repositories (and their agent settings) are looked for. */
   roots: string[];
+  /** Absolute folders left out under the roots: no repository found, no agent settings read there. */
+  exclude: string[];
   /** Per kata (upper-case id): enabled, and parameter overrides. */
   kata: Record<string, { enabled: boolean; params: Record<string, unknown> }>;
   ignore: Ignore[];
@@ -30,7 +32,7 @@ export interface Config {
 
 export class ConfigError extends Error {}
 
-export const EMPTY_CONFIG: Config = { roots: [], kata: {}, ignore: [] };
+export const EMPTY_CONFIG: Config = { roots: [], exclude: [], kata: {}, ignore: [] };
 
 /**
  * --config, else NIWA_CONFIG, else $XDG_CONFIG_HOME/niwa/config.json (~/.config by default). A
@@ -80,17 +82,20 @@ export function parseConfig(raw: unknown, catalog: Kata[]): Config {
   const text = (v: unknown, where: string) => (typeof v === "string" && v.trim() !== "" ? v : fail(where, "non-blank text expected"));
 
   if (!isObject(raw)) return fail("config", "JSON object expected");
-  onlyKeys(raw, ["roots", "kata", "ignore", "stateDir", "keepRuns"], "");
-  const config: Config = { roots: [], kata: {}, ignore: [] };
+  onlyKeys(raw, ["roots", "exclude", "kata", "ignore", "stateDir", "keepRuns"], "");
+  const config: Config = { roots: [], exclude: [], kata: {}, ignore: [] };
   const folder = (v: unknown, where: string) => {
     const dir = text(v, where);
+    // Refused before any normalization: join would turn ~/nope/.. into ~, a whole home excluded.
+    if (dir.split(/[\\/]/).some((s) => s === "." || s === "..")) fail(where, `segment . or .. refused: ${dir}`);
     const expanded = dir === "~" ? homedir() : dir.startsWith("~/") ? join(homedir(), dir.slice(2)) : dir;
     return isAbsolute(expanded) ? expanded : fail(where, `absolute path or path starting with ~/ expected: ${dir}`);
   };
 
-  if (raw.roots !== undefined) {
-    if (!Array.isArray(raw.roots)) fail("roots", "list of folders expected");
-    config.roots = (raw.roots as unknown[]).map((r, i) => folder(r, `roots[${i}]`));
+  for (const key of ["roots", "exclude"] as const) {
+    if (raw[key] === undefined) continue;
+    if (!Array.isArray(raw[key])) fail(key, "list of folders expected");
+    config[key] = (raw[key] as unknown[]).map((r, i) => folder(r, `${key}[${i}]`));
   }
   if (raw.stateDir !== undefined) config.stateDir = folder(raw.stateDir, "stateDir");
   if (raw.keepRuns !== undefined) {

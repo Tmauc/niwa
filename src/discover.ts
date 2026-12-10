@@ -1,7 +1,8 @@
 // Repositories a "repo" kata runs on when none is named: found under the roots, one per identity.
-import { readdirSync, realpathSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { type Identity, repoIdentity } from "./identity";
+import { excluded, realPath } from "./kit";
 
 /** Folders below a root searched for repositories: ~/Repo/org/group/app is 3 deep. */
 export const MAX_DEPTH = 6;
@@ -11,10 +12,14 @@ export const MAX_DEPTH = 6;
  * otherwise walk all of ~/Library). A folder holding a .git (a folder, or a file for a worktree or a
  * submodule) is one, and is not searched further: a repository nested in it is not listed. Hidden
  * folders, node_modules and symbolic links are not entered; an unreadable folder is passed over.
+ * A folder that is an exclusion or under one (compared as real paths) is neither listed nor entered.
  */
-export function findRepos(roots: string[]): string[] {
+export function findRepos(roots: string[], exclude: string[] = []): string[] {
   const found: string[] = [];
-  const walk = (dir: string, depth: number) => {
+  const out = exclude.map(realPath);
+  // realDir follows dir: no link is entered below a root, so a child's real path is its parent's plus its name.
+  const walk = (dir: string, realDir: string, depth: number) => {
+    if (excluded(realDir, out)) return;
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -26,19 +31,11 @@ export function findRepos(roots: string[]): string[] {
       return;
     }
     if (depth >= MAX_DEPTH) return;
-    for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) if (e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules") walk(join(dir, e.name), depth + 1);
+    for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) if (e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules") walk(join(dir, e.name), join(realDir, e.name), depth + 1);
   };
-  for (const root of roots) walk(root, 0);
+  for (const root of roots) walk(root, realPath(root), 0);
   return found;
 }
-
-const real = (dir: string) => {
-  try {
-    return realpathSync(dir);
-  } catch {
-    return dir;
-  }
-};
 
 /**
  * One target per repository, the first met: the same identity (a repository cloned twice, its
@@ -55,7 +52,7 @@ export function uniqueRepos(dirs: string[]): { dir: string; identity?: Identity 
     } catch {
       identity = undefined;
     }
-    const key = identity && "id" in identity ? identity.id : real(dir);
+    const key = identity && "id" in identity ? identity.id : realPath(dir);
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(identity ? { dir, identity } : { dir });

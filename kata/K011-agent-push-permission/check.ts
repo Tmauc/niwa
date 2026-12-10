@@ -14,7 +14,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { kataParams } from "../../src/catalog";
-import { list } from "../../src/kit";
+import { excluded, list, realPath, within } from "../../src/kit";
 import { clean } from "../../src/redact";
 import { type Finding, SEVERITIES, type Severity } from "../../src/run";
 
@@ -27,6 +27,10 @@ export const ANY = "*";
 export interface Params {
   /** Folders searched for project agent settings (.claude, .codex). */
   roots: string[];
+  /** Folders whose agent settings are not read; a root under one is not read either, without error. */
+  exclude?: string[];
+  /** The repository named or called from, one of the roots: read even under an exclusion (an explicit choice). */
+  repo?: string;
   /**
    * Watched commands: tool -> subcommand sequences ("pr create"); an empty list watches nothing.
    * vercel (and vc) only needs a non-empty list: any subcommand but the read ones deploys.
@@ -579,8 +583,11 @@ class Report {
 const AGENT_DIRS = [".claude", ".codex"];
 const SKIP_DIRS = new Set(["node_modules", ".git", ".next", "dist", "build", ".venv", "venv", "__pycache__", ".turbo", "coverage", "target", ...AGENT_DIRS]);
 
-/** Project .claude and .codex folders under root (a repo, or a subfolder an agent is started from). */
-function agentDirs(root: string, out: string[] = [], top = true): string[] {
+/**
+ * Project .claude and .codex folders under root (a repo, or a subfolder an agent is started from),
+ * none under an excluded folder (real paths; realRoot follows root, no other link being entered).
+ */
+function agentDirs(root: string, realRoot: string, exclude: string[], out: string[] = [], top = true): string[] {
   let entries;
   try {
     entries = readdirSync(root, { withFileTypes: true });
@@ -590,11 +597,15 @@ function agentDirs(root: string, out: string[] = [], top = true): string[] {
   }
   for (const entry of entries) {
     const full = join(root, entry.name);
+    const realFull = join(realRoot, entry.name);
+    if (excluded(realFull, exclude)) continue;
     // A symlinked .claude is followed; other symlinked folders are not (no loop).
     const isDir = entry.isDirectory() || (entry.isSymbolicLink() && AGENT_DIRS.includes(entry.name) && existsSync(full) && statSync(full).isDirectory());
     if (!isDir) continue;
+    // A linked .claude is excluded by the link's place or by its target.
+    if (entry.isSymbolicLink() && excluded(realPath(full), exclude)) continue;
     if (AGENT_DIRS.includes(entry.name)) out.push(full);
-    else if (!SKIP_DIRS.has(entry.name)) agentDirs(full, out, false);
+    else if (!SKIP_DIRS.has(entry.name)) agentDirs(full, realFull, exclude, out, false);
   }
   return out;
 }
@@ -941,7 +952,17 @@ export function check(home: string, params: Params = DEFAULTS, env: Record<strin
   // resolve: a trailing / would keep the user folder from being told apart from a project one.
   const claudeDir = resolve(env.CLAUDE_CONFIG_DIR || join(home, ".claude"));
   const codexDir = resolve(env.CODEX_HOME || join(home, ".codex"));
-  const dirs = [...new Set(params.roots.flatMap((root) => agentDirs(root)))];
+  const exclude = (params.exclude ?? []).map(realPath);
+  const dirs = [
+    ...new Set(
+      params.roots.flatMap((root) => {
+        const real = realPath(root);
+        // The repository named or called from is read even under an exclusion; the exclusions inside it still apply.
+        if (root === params.repo) return agentDirs(root, real, exclude.filter((e) => !within(real, e)));
+        return excluded(real, exclude) ? [] : agentDirs(root, real, exclude);
+      }),
+    ),
+  ];
   claude(report, claudeDir, dirs);
   codex(report, codexDir, dirs);
   antigravity(report);

@@ -229,6 +229,56 @@ describe("K011 Claude Code", () => {
     expect(() => check(root, [join(root, "nope")])).toThrow(/missing or unreadable root: .*nope/);
   });
 
+  test("exclude: agent settings under an excluded folder are not read, even through a link", async () => {
+    const { symlinkSync } = await import("node:fs");
+    const root = home({
+      "code/mine/.claude/settings.json": settings({ allow: ["Bash(git push:*)"] }),
+      "code/other/app/.claude/settings.json": settings({ allow: ["Bash(git push:*)"] }),
+      "code/other-x/.claude/settings.json": settings({ allow: ["Bash(git push:*)"] }),
+    });
+    const paths = (exclude: string[]) => checkWith(root, { ...DEFAULTS, roots: [join(root, "code")], exclude }, {}).map((f) => f.path!).sort();
+    const [mine, other, otherX] = ["mine", join("other", "app"), "other-x"].map((d) => join("code", d, ".claude", "settings.json")) as [string, string, string];
+    const all = [mine, otherX, other]; // sorted: "-" before "/"
+    expect(paths([])).toEqual(all);
+    expect(paths([join(root, "code", "other")])).toEqual([mine, otherX]);
+    expect(paths([join(root, "code", "mine", ".claude")])).toEqual([otherX, other]);
+    symlinkSync(join(root, "code", "other"), join(root, "link"));
+    expect(paths([join(root, "link")])).toEqual([mine, otherX]);
+    expect(paths(["/no/such/folder"])).toEqual(all);
+  });
+
+  test("exclude: a root that is excluded or under an exclusion is not read and is no error; the repository named is read anyway", () => {
+    const root = home({ "code/app/.claude/settings.json": settings({ allow: ["Bash(git push:*)"] }), "code/app/sub/.claude/settings.json": settings({ allow: ["Bash"] }) });
+    const app = join(root, "code", "app");
+    const paths = (params: Partial<typeof DEFAULTS>) => checkWith(root, { ...DEFAULTS, ...params }, {}).map((f) => f.path);
+    expect(paths({ roots: [join(root, "code")], exclude: [join(root, "code")] })).toEqual([]);
+    expect(paths({ roots: [app, join(root, "nope")], exclude: [join(root, "code"), join(root, "nope")] })).toEqual([]);
+    // --repo (or the folder called from) wins over the exclusion that holds it; an exclusion inside it still applies.
+    const own = join("code", "app", ".claude", "settings.json");
+    const sub = join("code", "app", "sub", ".claude", "settings.json");
+    expect(paths({ roots: [join(root, "code"), app], exclude: [join(root, "code")], repo: app })).toEqual([own, sub]);
+    expect(paths({ roots: [app], exclude: [app, join(app, "sub")], repo: app })).toEqual([own]);
+  });
+
+  test("a linked .claude is excluded by its place, by the folder holding its target or by its target", async () => {
+    const { symlinkSync } = await import("node:fs");
+    const root = home({ "code/excluded/shared-claude/settings.json": settings({ allow: ["Bash(git push:*)"] }), "code/mine/README": "" });
+    symlinkSync(join(root, "code", "excluded", "shared-claude"), join(root, "code", "mine", ".claude"));
+    const paths = (exclude: string[]) => checkWith(root, { ...DEFAULTS, roots: [join(root, "code", "mine")], exclude }, {}).map((f) => f.path);
+    expect(paths([])).toEqual([join("code", "mine", ".claude", "settings.json")]);
+    for (const e of [join(root, "code", "excluded"), join(root, "code", "mine", ".claude"), join(root, "code", "excluded", "shared-claude")]) expect(paths([e])).toEqual([]);
+  });
+
+  test("a missing root under an exclusion reached through a link (/var on macOS) is skipped, no error", async () => {
+    const { symlinkSync } = await import("node:fs");
+    const root = home({ "code/.keep": "" });
+    const code = join(root, "code");
+    expect(checkWith(root, { ...DEFAULTS, roots: [join(code, "nope")], exclude: [code] }, {})).toEqual([]);
+    symlinkSync(code, join(root, "link"));
+    expect(checkWith(root, { ...DEFAULTS, roots: [join(root, "link", "nope")], exclude: [code] }, {})).toEqual([]);
+    expect(() => checkWith(root, { ...DEFAULTS, roots: [join(code, "nope")], exclude: [] }, {})).toThrow("missing or unreadable root");
+  });
+
   test("a symlinked .claude folder is read", async () => {
     const { symlinkSync } = await import("node:fs");
     const root = home({ "shared/settings.json": settings({ allow: ["Bash(git push:*)"] }), "code/app/README": "" });
