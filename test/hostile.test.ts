@@ -181,6 +181,8 @@ describe("masked before cut", () => {
     "src/identity.ts: return { id: `local:${root.slice(0, 12)}`, label: `${basename(dir)} (local · ${root.slice(0, 6)})` };",
     // a private key header test, never output
     'kata/K002-credentials-hygiene/check.ts: if (!/^-----BEGIN [A-Z ]*PRIVATE KEY-----/.test((read(file) ?? "").slice(0, 100))) continue;',
+    // a parameters fingerprint: a hash digest
+    "src/run.ts: .slice(0, 16);",
     // a list of code points (U+202E)
     'kata/K012-agent-extensions/check.ts: const codes = [...new Set(found.map((m) => `U+${m[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`))].slice(0, 5).join(", ");',
   ];

@@ -1,5 +1,6 @@
-import { existsSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, relative } from "node:path";
 import type { Kata, Scope } from "./catalog";
 import type { Ignore } from "./config";
 import { type Identity, machineIdentity, repoIdentity } from "./identity";
@@ -19,6 +20,16 @@ export interface Finding {
   id?: string;
 }
 
+/** "1 finding", "2 findings". */
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** "high 3, low 2" for the findings that have a severity. */
+export const bySeverity = (findings: Finding[]) =>
+  SEVERITIES.map((s) => [s, findings.filter((f) => f.severity === s).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([s, n]) => `${s} ${n}`)
+    .join(", ");
+
 export type Status = "ok" | "findings" | "skipped" | "error";
 
 export interface CheckResult {
@@ -27,6 +38,10 @@ export interface CheckResult {
   /** Stable identity of the target (see identity.ts), null when the kata did not run. */
   identity: string | null;
   label?: string;
+  /** The part checked (machine or repo): one folder may be both, ~ when it is a repository too. */
+  scope?: Scope;
+  /** Fingerprint of the parameters the check ran with (see fingerprint): a changed perimeter is not a fix. */
+  perimeter?: string;
   status: Status;
   findings: (Finding & { key: string })[];
   reason?: string;
@@ -118,6 +133,43 @@ export function interpret(kata: string, target: string, identity: string, code: 
   return error(`output outside the contract: ${clean(stdout, 200)}`);
 }
 
+/** Same parameters, same fingerprint, whatever the order of their keys. */
+export const fingerprint = (params: Record<string, unknown>) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify(params, (_, v) =>
+        v !== null && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v,
+      ),
+    )
+    .digest("hex")
+    .slice(0, 16);
+
+/**
+ * What a check verifies on a target: its parameters, never the roots (which targets are checked is
+ * told by their identity, a target missing is not rechecked), unless the kata reads files under them
+ * (K011): then the roots, links resolved (the folder called from is a real path, a root may go through
+ * a link: /var and /private/var on macOS), sorted, a root inside another dropped (it adds no folder to
+ * read), so that running from a repository already under the roots changes nothing.
+ */
+export function perimeter(kata: Kata, params: Record<string, unknown>): string {
+  const { roots, ...own } = params;
+  if (!kata.readsRoots) return fingerprint(own);
+  const real = (r: string) => {
+    try {
+      return realpathSync(r);
+    } catch {
+      return r; // a missing root: K011 then errors anyway
+    }
+  };
+  const all = [...new Set(Array.isArray(roots) ? (roots as string[]).map(real) : [])].sort();
+  const inside = (r: string, p: string) => {
+    const rel = relative(p, r);
+    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  };
+  // ponytail: a root inside another is taken as read already; K011 skips node_modules and symlinked folders, so such a root may read a few more files.
+  return fingerprint({ ...own, roots: all.filter((r) => !all.some((p) => inside(r, p))) });
+}
+
 /** Environment of a kata script: its parameters as JSON in NIWA_PARAMS, the part to check (machine or repo) in NIWA_SCOPE. */
 const scriptEnv = (params: Record<string, unknown>, scope: Scope) => ({ ...process.env, NIWA_PARAMS: JSON.stringify(params), NIWA_SCOPE: scope });
 
@@ -131,7 +183,8 @@ export async function runCheck(
   params: Record<string, unknown> = kata.params,
   { scope = kata.scopes[0]!, identity: known }: { scope?: Scope; identity?: Identity } = {},
 ): Promise<CheckResult> {
-  const fail = (error: string): CheckResult => ({ kata: kata.id, target, identity: null, status: "error", findings: [], error: clean(error) });
+  const part = { scope, perimeter: perimeter(kata, params) };
+  const fail = (error: string): CheckResult => ({ kata: kata.id, target, identity: null, ...part, status: "error", findings: [], error: clean(error) });
   if (!existsSync(target) || !statSync(target).isDirectory()) return fail(`missing target: ${target}`);
   if (scope === "repo" && !existsSync(join(target, ".git"))) return fail(`not a git repository: ${target}`);
   let identity: Identity;
@@ -140,11 +193,11 @@ export async function runCheck(
   } catch (error) {
     return fail((error as Error).message);
   }
-  if ("skip" in identity) return { kata: kata.id, target, identity: null, status: "skipped", findings: [], reason: identity.skip };
+  if ("skip" in identity) return { kata: kata.id, target, identity: null, ...part, status: "skipped", findings: [], reason: identity.skip };
   const proc = Bun.spawn([...scriptCommand(kata.check), target], { cwd: kata.dir, stdout: "pipe", stderr: "pipe", timeout: TIMEOUT_MS, env: scriptEnv(params, scope) });
   const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   await proc.exited;
-  return { ...interpret(kata.id, target, identity.id, proc.signalCode ? null : proc.exitCode, stdout, stderr), label: clean(identity.label, 200) };
+  return { ...interpret(kata.id, target, identity.id, proc.signalCode ? null : proc.exitCode, stdout, stderr), ...part, label: clean(identity.label, 200) };
 }
 
 export const skipped = (kata: Kata, reason: string): CheckResult => ({ kata: kata.id, target: null, identity: null, status: "skipped", findings: [], reason });

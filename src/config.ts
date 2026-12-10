@@ -22,6 +22,10 @@ export interface Config {
   /** Per kata (upper-case id): enabled, and parameter overrides. */
   kata: Record<string, { enabled: boolean; params: Record<string, unknown> }>;
   ignore: Ignore[];
+  /** Folder of niwa's state (history of saved runs); default $XDG_STATE_HOME/niwa. Absolute. */
+  stateDir?: string;
+  /** Saved runs kept (the oldest are deleted); default 30. */
+  keepRuns?: number;
 }
 
 export class ConfigError extends Error {}
@@ -76,16 +80,22 @@ export function parseConfig(raw: unknown, catalog: Kata[]): Config {
   const text = (v: unknown, where: string) => (typeof v === "string" && v.trim() !== "" ? v : fail(where, "non-blank text expected"));
 
   if (!isObject(raw)) return fail("config", "JSON object expected");
-  onlyKeys(raw, ["roots", "kata", "ignore"], "");
+  onlyKeys(raw, ["roots", "kata", "ignore", "stateDir", "keepRuns"], "");
   const config: Config = { roots: [], kata: {}, ignore: [] };
+  const folder = (v: unknown, where: string) => {
+    const dir = text(v, where);
+    const expanded = dir === "~" ? homedir() : dir.startsWith("~/") ? join(homedir(), dir.slice(2)) : dir;
+    return isAbsolute(expanded) ? expanded : fail(where, `absolute path or path starting with ~/ expected: ${dir}`);
+  };
 
   if (raw.roots !== undefined) {
     if (!Array.isArray(raw.roots)) fail("roots", "list of folders expected");
-    config.roots = (raw.roots as unknown[]).map((r, i) => {
-      const root = text(r, `roots[${i}]`);
-      const expanded = root === "~" ? homedir() : root.startsWith("~/") ? join(homedir(), root.slice(2)) : root;
-      return isAbsolute(expanded) ? expanded : fail(`roots[${i}]`, `absolute path or path starting with ~/ expected: ${root}`);
-    });
+    config.roots = (raw.roots as unknown[]).map((r, i) => folder(r, `roots[${i}]`));
+  }
+  if (raw.stateDir !== undefined) config.stateDir = folder(raw.stateDir, "stateDir");
+  if (raw.keepRuns !== undefined) {
+    if (!Number.isInteger(raw.keepRuns) || (raw.keepRuns as number) < 1) fail("keepRuns", "integer greater than or equal to 1 expected");
+    config.keepRuns = raw.keepRuns as number;
   }
 
   if (raw.kata !== undefined) {

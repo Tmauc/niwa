@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { loadCatalog } from "../src/catalog";
 import { ConfigError, applyIgnores, configPath, loadConfig, parseConfig, today } from "../src/config";
@@ -38,6 +39,7 @@ describe("config file", () => {
     expect(config.kata).toEqual({ K001: { enabled: true, params: { minReleaseAgeDays: 14, checks: ["js"] } }, K011: { enabled: false, params: {} } });
     expect(config.ignore).toEqual([{ kata: "K001", rule: "DEPS-BOT", path: ".github", reason: "Renovate", until: "2030-01-31" }]);
     expect(parse({ kata: { K011: { commands: { gh: ["workflow run"] } } } }).kata.K011?.params).toEqual({ commands: { gh: ["workflow run"] } });
+    expect(parse({ stateDir: "~/st", keepRuns: 5 })).toMatchObject({ stateDir: join(homedir(), "st"), keepRuns: 5 });
     // A leading ./ is dropped, as finding paths have none.
     expect(parse({ ignore: [{ kata: "K001", path: "./.github/workflows", reason: "r" }] }).ignore[0]?.path).toBe(".github/workflows");
   });
@@ -47,6 +49,9 @@ describe("config file", () => {
     ["unknown top-level key", { profiles: {} }, "profiles: unknown key"],
     ["roots not a list", { roots: "/x" }, "roots: list"],
     ["relative root", { roots: ["code"] }, "roots[0]: absolute path"],
+    ["relative stateDir", { stateDir: "state" }, "stateDir: absolute path"],
+    ["keepRuns zero", { keepRuns: 0 }, "keepRuns: integer"],
+    ["keepRuns not an integer", { keepRuns: 2.5 }, "keepRuns: integer"],
     ["unknown kata", { kata: { K999: {} } }, "kata.K999: unknown kata"],
     ["enabled not a boolean", { kata: { K001: { enabled: "no" } } }, "kata.K001.enabled"],
     ["unknown param", { kata: { K001: { minAge: 3 } } }, "kata.K001.minAge: unknown parameter"],

@@ -13,6 +13,8 @@ export interface Kata {
   apply?: string;
   /** Parameters and their default values, from kata.json. */
   params: Record<string, unknown>;
+  /** The check reads files under the `roots` (K011): they are then part of what it verifies. */
+  readsRoots?: boolean;
 }
 
 interface KataManifest {
@@ -22,6 +24,7 @@ interface KataManifest {
   check: string;
   apply?: string;
   params?: Record<string, unknown>;
+  readsRoots?: boolean;
 }
 
 export const KATA_DIR = join(import.meta.dir, "..", "kata");

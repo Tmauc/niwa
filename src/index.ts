@@ -2,12 +2,14 @@
 // load that repository's bunfig.toml, tsconfig.json or jsconfig.json and .env (see ../niwa).
 import { existsSync } from "node:fs";
 import { availableParallelism, homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Kata, findKata, loadCatalog } from "./catalog";
 import { type Config, ConfigError, applyIgnores, configPath, loadConfig } from "./config";
 import { findRepos, uniqueRepos } from "./discover";
-import { type CheckResult, type Finding, SEVERITIES, type Status, exitCode, runApply, runCheck, skipped } from "./run";
+import { HistoryError, type Run, diffExitCode, diffRuns, formatDiff, listRuns, loadRun, reportMarkdown, runsDir, saveRun } from "./history";
+import { clean } from "./redact";
+import { type CheckResult, type Finding, type Status, bySeverity, exitCode, plural, runApply, runCheck, skipped } from "./run";
 
 const USAGE = `niwa: checks a machine, its agents' config and its repositories from the outside (kata).
 
@@ -15,12 +17,17 @@ const USAGE = `niwa: checks a machine, its agents' config and its repositories f
   niwa check [K001 ...] [--repo <dir>]   checks (all kata by default)
              [--json]                    JSON output (all findings, with their severity)
              [--verbose]                 also details medium and low findings
+             [--save]                    saves the result in the history (stateDir)
+  niwa diff [--from <run>] [--to <run>] [--json]
+                                         what changed between two saved runs (the last two by default)
+  niwa report [--format md|json]         the diff of the last run, ready to publish (md by default)
   niwa apply <kata> [--repo <dir>]       applies a kata
              [--dry-run]                 shows what would be done
   --config <file>                        config (else $NIWA_CONFIG, else ~/.config/niwa/config.json)
 
 "repo" kata check --repo; otherwise the current folder if it has a .git, plus the repositories found under the config roots.
-check exit codes: 0 compliant or ignored, 1 findings, 2 usage or invalid config, 3 incomplete run (error).`;
+check exit codes: 0 compliant or ignored, 1 findings, 2 usage or invalid config, 3 incomplete run (error).
+diff and report exit codes: 0 nothing new, 1 new findings, 2 usage or no history, 3 last run incomplete or history unreadable.`;
 
 class UsageError extends Error {}
 
@@ -72,16 +79,6 @@ function paramsFor(kata: Kata, config: Config, repo: string | undefined): Record
   const roots = [...new Set([...config.roots, ...[repoTarget(repo)].filter((r) => r !== undefined)])];
   return { ...params, roots };
 }
-
-/** "1 finding", "2 findings". */
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
-/** "high 3, low 2" for the findings that have a severity. */
-const bySeverity = (findings: Finding[]) =>
-  SEVERITIES.map((s) => [s, findings.filter((f) => f.severity === s).length] as const)
-    .filter(([, n]) => n > 0)
-    .map(([s, n]) => `${s} ${n}`)
-    .join(", ");
 
 /** Detailed by default: critical and high; medium and low only with --verbose, else summed up. */
 const detailed = (f: Finding) => f.severity === undefined || f.severity === "critical" || f.severity === "high";
@@ -145,7 +142,7 @@ function select(catalog: Kata[], ids: string[]): Kata[] {
   return ids.length > 0 ? ids.map((id) => findKata(catalog, id) ?? usage(`unknown kata: ${id}`)) : catalog;
 }
 
-async function check(kata: Kata[], config: Config, repo: string | undefined, json: boolean, verbose: boolean): Promise<number> {
+async function check(kata: Kata[], config: Config, repo: string | undefined, json: boolean, verbose: boolean, save: boolean): Promise<number> {
   const repos = kata.some((k) => k.scopes.includes("repo")) ? repoTargets(config, repo) : [];
   // One task per kata and target (machine first, then each repository), run in parallel.
   const tasks = kata.flatMap((k): [Kata, () => Promise<CheckResult>][] => {
@@ -163,7 +160,38 @@ async function check(kata: Kata[], config: Config, repo: string | undefined, jso
   const results = done.map((r) => applyIgnores(r, config.ignore));
   if (json) console.log(JSON.stringify(results, null, 2));
   else for (const k of kata) printKata(k, results.filter((_, i) => tasks[i]![0] === k), verbose);
+  if (save) {
+    const dir = runsDir(config.stateDir);
+    try {
+      console.error(`niwa: run saved: ${join(dir, `${saveRun(dir, results, config.keepRuns).id}.json`)}`);
+    } catch (error) {
+      console.error(`niwa: run not saved in ${dir}: ${clean((error as Error).message, 300)}`);
+      return 3;
+    }
+  }
   return exitCode(results);
+}
+
+/** The runs before index `at` (none when -1), newest first, loaded one at a time; stops at an unreadable one. */
+function* olderRuns(dir: string, ids: string[], at: number): Generator<Run> {
+  for (const id of ids.slice(0, Math.max(0, at)).reverse()) {
+    try {
+      yield loadRun(dir, id);
+    } catch {
+      return;
+    }
+  }
+}
+
+/** Diff of two saved runs: `to` defaults to the latest, `from` to the run before `to` (none: first run). */
+function diffOf(config: Config, fromId: string | undefined, toId: string | undefined) {
+  const dir = runsDir(config.stateDir);
+  const ids = listRuns(dir);
+  if (ids.length === 0) throw new HistoryError(`no run saved in ${dir}: run niwa check --save first`, 2);
+  const to = loadRun(dir, toId ?? ids.at(-1)!);
+  const fromName = fromId ?? ids[ids.indexOf(to.id) - 1];
+  const from = fromName ? loadRun(dir, fromName) : null;
+  return diffRuns(from, to, from ? olderRuns(dir, ids, ids.indexOf(from.id)) : []);
 }
 
 function usage(message: string): never {
@@ -178,6 +206,10 @@ async function main(): Promise<number> {
       json: { type: "boolean", default: false },
       verbose: { type: "boolean", short: "v", default: false },
       "dry-run": { type: "boolean", default: false },
+      save: { type: "boolean", default: false },
+      from: { type: "string" },
+      to: { type: "string" },
+      format: { type: "string" },
       config: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -203,7 +235,22 @@ async function main(): Promise<number> {
 
   switch (command) {
     case "check":
-      return check(select(catalog, rest), config, values.repo, values.json, values.verbose);
+      return check(select(catalog, rest), config, values.repo, values.json, values.verbose, values.save);
+    case "diff": {
+      if (rest.length > 0) usage("niwa diff [--from <run>] [--to <run>] [--json]");
+      const diff = diffOf(config, values.from, values.to);
+      console.log(values.json ? JSON.stringify(diff, null, 2) : formatDiff(diff));
+      return diffExitCode(diff);
+    }
+    case "report": {
+      // --json is --format json, as for check and diff.
+      const format = values.format ?? (values.json ? "json" : "md");
+      if (rest.length > 0 || !["md", "json"].includes(format) || (values.json && format !== "json")) usage("niwa report [--format md|json]");
+      const diff = diffOf(config, undefined, undefined);
+      const guides = new Map(catalog.map((k) => [k.id, relative(join(import.meta.dir, ".."), join(k.dir, "KATA.md"))]));
+      console.log(format === "json" ? JSON.stringify(diff, null, 2) : reportMarkdown(diff, (id) => guides.get(id)));
+      return diffExitCode(diff);
+    }
     case "apply": {
       if (rest.length !== 1) usage("niwa apply <kata>");
       const [kata] = select(catalog, rest);
@@ -221,6 +268,10 @@ try {
 } catch (error) {
   // parseArgs errors (unknown option, missing value) are usage errors too.
   const parseError = String((error as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
+  if (error instanceof HistoryError) {
+    console.error(`niwa: ${error.message}`);
+    process.exit(error.code);
+  }
   if (error instanceof ConfigError) console.error(`niwa: ${error.message}`);
   else if (error instanceof UsageError || parseError) console.error(`${(error as Error).message}\n\n${USAGE}`);
   else throw error;

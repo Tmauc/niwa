@@ -3,6 +3,7 @@
   "title": "No agent can push or deploy without confirmation",
   "scope": "machine",
   "check": "check.ts",
+  "readsRoots": true,
   "params": {
     "commands": {
       "git": ["push"],
