@@ -1,0 +1,30 @@
+# One monthly PR for minor and patch updates, one for majors, security fixes grouped.
+version: 2
+updates:
+- package-ecosystem: bun
+  directory: /
+  schedule:
+    interval: monthly
+    time: "08:00"
+    timezone: Europe/Paris
+  cooldown:
+    default-days: 7
+  open-pull-requests-limit: 3
+  groups:
+    bun-minor-patch:
+      applies-to: version-updates
+      patterns:
+      - "*"
+      update-types:
+      - "minor"
+      - "patch"
+    bun-major:
+      applies-to: version-updates
+      patterns:
+      - "*"
+      update-types:
+      - "major"
+    bun-security:
+      applies-to: security-updates
+      patterns:
+      - "*"
