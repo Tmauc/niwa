@@ -12,9 +12,9 @@
 // neutralizes only an allow rule whose raw text has the same plain form and starts with it.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import { kataParams } from "../../src/catalog";
-import { excluded, list, realPath, within } from "../../src/kit";
+import { excluded, rel as kitRel, list, realPath, within } from "../../src/kit";
 import { clean } from "../../src/redact";
 import { type Finding, SEVERITIES, type Severity } from "../../src/run";
 
@@ -534,11 +534,8 @@ class Report {
   private readonly seen = new Set<string>();
   constructor(readonly home: string) {}
 
-  /** Relative to the home folder when inside it, absolute otherwise (a root elsewhere). */
-  rel = (file: string) => {
-    const r = relative(this.home, file);
-    return r === ".." || r.startsWith(`..${sep}`) || isAbsolute(r) ? file : r;
-  };
+  /** Relative to the home folder when inside it (with / on every OS, as kit.ts rel), absolute otherwise (a root elsewhere). */
+  rel = (file: string) => kitRel(this.home, file);
 
   add(rule: string, file: string, line: number | undefined, severity: Severity, id: string, message: string): void {
     const path = clean(this.rel(file), 300);
@@ -568,8 +565,10 @@ class Report {
   }
 
   json(file: string): { text: string; json: Json } | undefined {
-    const text = this.read(file);
+    // A byte order mark (Windows editors) is not text; an empty file is no setting (see readJson in kit.ts).
+    const text = this.read(file)?.replace(/^\uFEFF/, "");
     if (text === undefined) return undefined;
+    if (text.trim() === "") return { text, json: {} };
     try {
       return { text, json: asObject(JSON.parse(text)) };
     } catch {

@@ -16,6 +16,22 @@ const RUN_ID = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(?:-\d{1,6})?$/;
 /** A real run is under 1 MB for hundreds of repositories. */
 const MAX_RUN_BYTES = 32 * 1024 * 1024;
 const UID = process.getuid?.();
+const WINDOWS = process.platform === "win32";
+
+/**
+ * Refuses a symbolic link where O_NOFOLLOW does not exist (Windows: the constant is undefined, so
+ * opening would follow the link). Checked just before opening; elsewhere O_NOFOLLOW does it atomically.
+ */
+function noLink(path: string): void {
+  if (constants.O_NOFOLLOW !== undefined) return;
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(path);
+  } catch {
+    return; // missing: the open that follows reports it
+  }
+  if (st.isSymbolicLink()) throw Object.assign(new Error("symbolic link refused"), { code: "ELOOP" });
+}
 
 export interface Run {
   schema: 1;
@@ -57,11 +73,14 @@ function makeDir(path: string): void {
     if ((error as { code?: string }).code !== "EEXIST") throw error;
     return ownDir(path);
   }
+  noLink(path);
   const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     const st = fstatSync(fd);
     if (!st.isDirectory() || (UID !== undefined && st.uid !== UID)) throw new HistoryError(`${path}: folder created then replaced, refused`, 3);
-    fchmodSync(fd, 0o700);
+    // Windows has no mode bits (fchmod fails with EPERM): a folder under the user's profile is
+    // already private to that user through the ACLs it inherits.
+    if (!WINDOWS) fchmodSync(fd, 0o700);
   } finally {
     closeSync(fd);
   }
@@ -184,7 +203,9 @@ export function saveRun(dir: string, results: CheckResult[], keep = DEFAULT_KEEP
   const run = toRun({ schema: SCHEMA, date: now.toISOString(), results }, base);
   const { id: _, ...stored } = run; // the id is the file name
   const tmp = join(dir, `.${base}.${process.pid}.tmp`);
-  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  // Bun on Windows refuses numeric O_CREAT flags (ENOENT) and has no O_NOFOLLOW: "wx" is the same
+  // exclusive creation, which fails on any existing entry, a link included.
+  const fd = openSync(tmp, WINDOWS ? "wx" : constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
     try {
       writeFileSync(fd, `${JSON.stringify(stored, null, 2)}\n`);
@@ -218,6 +239,7 @@ export function loadRun(dir: string, name: string): Run {
   try {
     ownDir(dir);
     // No link followed, never blocked by a FIFO.
+    noLink(file);
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     if (error instanceof HistoryError) throw error;

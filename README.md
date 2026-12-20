@@ -13,8 +13,8 @@ It is for a developer who lets agents work on their machine and wants to know, o
 
 ## Requirements
 
-- [Bun](https://bun.sh) (the version pinned in `package.json`) and git, on macOS or Linux (Windows: see the launcher note below).
-- Optional: [gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or newer for the secret scan of K003 (without it, that check is `skipped`); `lsof` for the listening ports of K005 on Linux (built into macOS).
+- [Bun](https://bun.sh) (the version pinned in `package.json`) and git, on macOS, Linux or Windows 10/11 (Git for Windows; see the launchers below).
+- Optional: [gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or newer for the secret scan of K003 (without it, that check is `skipped`); `lsof` for the listening ports of K005 on Linux (built into macOS; Windows uses Windows PowerShell, built in).
 
 ## Installation
 
@@ -23,7 +23,14 @@ git clone <this repository> niwa && cd niwa
 bun install --frozen-lockfile
 ```
 
-**Always go through the `niwa` launcher** (shell script at the repository root, also the `bin` of `package.json`), never `bun src/index.ts` from a repository: Bun would read that repository's `bunfig.toml`, `tsconfig.json` and `.env`, which can run code or redirect imports. The launcher records the calling folder in `NIWA_CWD` and starts Bun from the niwa folder; relative `--repo` and `--config` are resolved from the calling folder. On Windows (PowerShell): `$env:NIWA_CWD = (Get-Location).Path; Push-Location C:\path\to\niwa; bun --config=bunfig.toml --no-env-file src/index.ts check; Pop-Location`.
+**Always go through the `niwa` launcher** (shell script at the repository root, also the `bin` of `package.json`), never `bun src/index.ts` from a repository: Bun would read that repository's `bunfig.toml`, `tsconfig.json` and `.env`, which can run code or redirect imports. The launcher records the calling folder in `NIWA_CWD` and starts Bun from the niwa folder; relative `--repo` and `--config` are resolved from the calling folder.
+
+**On Windows**, use `niwa.cmd` (cmd.exe, PowerShell, Task Scheduler) or `niwa.ps1` (PowerShell, if the execution policy allows scripts): same contract as the shell launcher, for example `C:\path\to\niwa\niwa.cmd check --save` from the folder to check. What differs on Windows:
+
+- the config is still `~/.config/niwa/config.json` and the history `~/.local/state/niwa/runs` (under `%USERPROFILE%`), with `~/` paths in `roots`;
+- the history is written without `chmod` (Windows has no mode bits: the folders inherit the ACLs of the user profile), and the file permission rules of K002 are `skipped`;
+- K005 reads BitLocker, Defender, the firewall profiles and the listening ports through one read-only Windows PowerShell call, without administrator rights (see its `KATA.md`);
+- git runs hardened as elsewhere, its hooks path set to `NUL` (Git for Windows would read `/dev/null` as a folder of the current drive).
 
 ## First run
 

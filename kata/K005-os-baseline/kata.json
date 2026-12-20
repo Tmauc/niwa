@@ -1,12 +1,12 @@
 {
   "id": "K005",
-  "title": "System baseline: encryption, SIP, Gatekeeper, firewall (macOS), ports open on the network",
+  "title": "System baseline: encryption, SIP, Gatekeeper, firewall (macOS), BitLocker, Defender, firewall (Windows), ports open on the network",
   "scope": "machine",
   "check": "check.ts",
   "params": {
-    "allowedListeners": ["ControlCenter", "rapportd", "sharingd"]
+    "allowedListeners": ["ControlCenter", "rapportd", "sharingd", "svchost:135", "svchost:7680", "svchost:49664-65535", "lsass:49664-65535", "wininit:49664-65535", "services:49664-65535", "spoolsv:49664-65535"]
   },
   "paramsDoc": {
-    "allowedListeners": "allowed network listeners: a process name (all its listeners) or process:port. By default, macOS services (AirPlay receiver, Continuity, sharing). Replaces the default list"
+    "allowedListeners": "allowed network listeners: a process name (all its listeners), process:port or process:first-last (a port range). By default, macOS services (AirPlay receiver, Continuity, sharing) and Windows system processes on their RPC ports only (endpoint mapper 135, dynamic RPC 49664-65535, Delivery Optimization 7680): never svchost as a whole, which also hosts Remote Desktop (3389). Replaces the default list"
   }
 }

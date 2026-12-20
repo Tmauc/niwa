@@ -23,7 +23,8 @@ function git(dir: string, args: string[]): { ok: boolean; out: string } {
 export function normalizeRemote(url: string): string | undefined {
   const u = url.trim();
   // A remote helper (`git::https://…`) or anything else unusual falls back to the root commit.
-  if (/^(\/|\.\.?\/|~|file:)/i.test(u) || u.includes("::")) return undefined;
+  // A Windows path too (C:/repo, C:\repo, \\server\share, .\repo): git reads C:/x as a drive, not as host C.
+  if (/^(\/|\.\.?[\\/]|~|file:|[a-z]:[\\/]|\\)/i.test(u) || u.includes("::")) return undefined;
   let host: string;
   let path: string;
   // A URL with a scheme is parsed as such only, never as scp: the authority ends at the first / ? or #.
