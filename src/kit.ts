@@ -26,9 +26,21 @@ export function rel(base: string, file: string): string {
   return r === ".." || r.startsWith(`..${sep}`) || isAbsolute(r) ? file : r.split(sep).join("/");
 }
 
+/**
+ * A variable of env. Windows names are case-insensitive and the search path is usually `Path`:
+ * process.env hides that, but a copy of it (`{ ...process.env }`, a filtered one) does not, so on
+ * Windows the name is looked up whatever its case (the exact name first).
+ */
+export function envVar(env: Env, name: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (env[name] !== undefined || platform !== "win32") return env[name];
+  const upper = name.toUpperCase();
+  const key = Object.keys(env).find((k) => k.toUpperCase() === upper);
+  return key === undefined ? undefined : env[key];
+}
+
 /** Absolute path of a command on env.PATH (then the extra folders), undefined when absent: an absent tool is a skip, never an error. */
 export const which = (name: string, env: Env, extra: string[] = []) =>
-  Bun.which(name, { PATH: [env.PATH ?? "", ...extra].filter(Boolean).join(delimiter) }) ?? undefined;
+  Bun.which(name, { PATH: [envVar(env, "PATH") ?? "", ...extra].filter(Boolean).join(delimiter) }) ?? undefined;
 
 /** Runs a command found by `which`, never through a shell; undefined when it is absent. `code` is null when killed (timeout). */
 export function run(name: string, args: string[], env: Env, { extra = [], timeout = 20_000, cwd }: { extra?: string[]; timeout?: number; cwd?: string } = {}): { code: number | null; out: string } | undefined {
@@ -50,15 +62,23 @@ export function run(name: string, args: string[], env: Env, { extra = [], timeou
  *   .gitattributes): niwa never calls git status, diff or add; see changedFiles.
  * A ref or a path taken from the repository goes after --end-of-options (or --), never where an option is read.
  */
+/**
+ * A hooks folder that cannot exist. Git for Windows does not translate /dev/null in a hooks path: it
+ * would look for hooks in \dev\null of the current drive, a folder any account may create. NUL is a
+ * reserved device name, never a folder, on every Windows drive.
+ */
+export const NO_HOOKS = (platform: NodeJS.Platform = process.platform) => (platform === "win32" ? "NUL" : "/dev/null");
+
 const GIT_SAFE = [
   "--no-pager",
   "--no-optional-locks",
-  ...["core.fsmonitor=false", "core.hooksPath=/dev/null", "core.pager=cat", "diff.external=", "log.showSignature=false", "core.sshCommand=false", "protocol.allow=never", "credential.helper="].flatMap((c) => ["-c", c]),
+  ...["core.fsmonitor=false", `core.hooksPath=${NO_HOOKS()}`, "core.pager=cat", "diff.external=", "log.showSignature=false", "core.sshCommand=false", "protocol.allow=never", "credential.helper="].flatMap((c) => ["-c", c]),
 ];
 
 /** env without any inherited GIT_* variable, git never prompting, never fetching, no transport allowed. */
 const gitEnv = (env: Env): Env => ({
-  ...Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith("GIT_"))),
+  // GIT_* in any case: Windows variable names are case-insensitive (git_dir is GIT_DIR there).
+  ...Object.fromEntries(Object.entries(env).filter(([k]) => !k.toUpperCase().startsWith("GIT_"))),
   GIT_TERMINAL_PROMPT: "0",
   GIT_NO_LAZY_FETCH: "1",
   GIT_ALLOW_PROTOCOL: "",
@@ -150,10 +170,17 @@ export function read(file: string): string | undefined {
   }
 }
 
-/** The JSON object of a file, undefined when missing; an invalid one is an error (never a silent pass). */
+/**
+ * The JSON object of a file, undefined when missing; an invalid one is an error (never a silent pass).
+ * An empty file (only whitespace) is an empty object: agents create their config files empty
+ * (Antigravity's mcp_config.json) and read them as no setting. A UTF-8 byte order mark, written by
+ * Windows editors, is not part of the text.
+ */
 export function readJson(file: string, base: string): Json | undefined {
-  const text = read(file);
-  if (text === undefined) return undefined;
+  const raw = read(file);
+  if (raw === undefined) return undefined;
+  const text = raw.replace(/^\uFEFF/, "");
+  if (text.trim() === "") return {};
   try {
     return asObject(JSON.parse(text));
   } catch {
