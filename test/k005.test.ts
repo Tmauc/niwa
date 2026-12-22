@@ -44,7 +44,7 @@ describe("K005 os-baseline", () => {
   });
 
   test("elsewhere: macOS checks left out, ports checked with lsof, skip without it", () => {
-    expect(rules(check(DEFAULTS, { PATH: bin({ lsof: LSOF }) }, "linux"))).toEqual(["OPEN-PORT node:3000", "OPEN-PORT My App:8080"]);
-    expect(check(DEFAULTS, { PATH: bin({}) }, "linux")).toMatchObject({ skip: expect.stringContaining("neither macOS nor lsof") });
+    expect(rules(check(DEFAULTS, { PATH: bin({ lsof: LSOF }) }, "freebsd"))).toEqual(["OPEN-PORT node:3000", "OPEN-PORT My App:8080"]);
+    expect(check(DEFAULTS, { PATH: bin({}) }, "freebsd")).toMatchObject({ skip: expect.stringContaining("neither macOS nor lsof") });
   });
 });

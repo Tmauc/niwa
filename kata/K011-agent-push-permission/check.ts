@@ -589,7 +589,7 @@ const SKIP_DIRS = new Set(["node_modules", ".git", ".next", "dist", "build", ".v
 function agentDirs(root: string, realRoot: string, exclude: string[], out: string[] = [], top = true): string[] {
   let entries;
   try {
-    entries = readdirSync(root, { withFileTypes: true });
+    entries = readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
   } catch {
     if (top) throw new Error(`missing or unreadable root: ${root}`);
     return out; // a subfolder we may not list holds no config we could read either

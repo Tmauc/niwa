@@ -1,6 +1,6 @@
 {
   "id": "K005",
-  "title": "System baseline: encryption, SIP, Gatekeeper, firewall (macOS), BitLocker, Defender, firewall (Windows), ports open on the network",
+  "title": "System baseline: macOS (FileVault, SIP, Gatekeeper, firewall), Linux (LUKS, AppArmor/SELinux, firewall, SSH), Windows (BitLocker, Defender, firewall), open ports",
   "scope": "machine",
   "check": "check.ts",
   "params": {
