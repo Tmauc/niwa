@@ -1,14 +1,13 @@
 // K005 os-baseline. macOS: FileVault, System Integrity Protection, Gatekeeper and the application
-// firewall are on. Any OS with lsof: no TCP port of the user's processes listens on every interface.
-// Native commands only, read-only, no root: lsof lists the processes of the user running niwa. None of
-// them reads a configuration that could make it run something (fdesetup, csrutil, spctl and
-// socketfilterfw only report a state; lsof reads the kernel tables). Off macOS, the four macOS
-// checks do not apply (not a skip: the contract has no partial skip), see KATA.md.
-// Windows: one Windows PowerShell call (-NoProfile: no user script runs) reads BitLocker, Defender,
-// the firewall profiles and the TCP listeners, without administrator rights, and changes nothing.
+// firewall are on. Linux: disk encryption on physical machines (LUKS/dm-crypt), MAC (AppArmor or
+// SELinux), host firewall (UFW, firewalld, nftables, iptables), SSH server hardening when sshd is
+// active, and open TCP listeners via `ss` (falling back to `lsof`). Windows: one Windows PowerShell
+// call (-NoProfile: no user script runs) reads BitLocker, Defender, the firewall profiles and the
+// TCP listeners, without administrator rights, and changes nothing. Elsewhere: TCP listeners via
+// `lsof`. Native commands and files only, read-only, no root.
+import { dirname, join, basename } from "node:path";
 import { kataParams } from "../../src/catalog";
-import { join } from "node:path";
-import { type Env, type Outcome, envVar, finding, main, run } from "../../src/kit";
+import { type Env, type Outcome, envVar, finding, list, main, read, run } from "../../src/kit";
 import type { Finding } from "../../src/run";
 
 export interface Params {
@@ -49,10 +48,226 @@ export function openListeners(lsofOutput: string): [string, string][] {
   return [...new Map(out.map((l) => [l.join(":"), l])).values()];
 }
 
-function listeners(params: Params, env: Env): Finding[] | undefined {
-  const r = run("lsof", ["+c", "0", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "cn"], env);
-  if (!r) return undefined;
+function listeners(params: Params, env: Env, extra: string[] = []): Finding[] | undefined {
+  const r = run("lsof", ["+c", "0", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "cn"], env, { extra });
+  if (!r || r.code !== 0) return undefined;
   return openListeners(r.out).filter(allowed(params)).map(openPort);
+}
+
+/** TCP listeners on every interface (*, 0.0.0.0, [::], ::) from `ss -H -tlnp`, as [command, port]. */
+export function openSsListeners(ssOutput: string): [string, string][] {
+  const out: [string, string][] = [];
+  for (const line of ssOutput.split("\n")) {
+    const m = /^(?:tcp\s+)?LISTEN\s+\d+\s+\d+\s+(\S+)\s+\S+(?:\s+(.*))?$/.exec(line.trim());
+    if (!m) continue;
+    const any = /^(?:\*|0\.0\.0\.0|\[::\]|::):(\d+)$/.exec(m[1]!);
+    if (!any) continue;
+    const port = any[1]!;
+    const procs = [...(m[2] ?? "").matchAll(/\("([^"]+)",pid=\d+/g)].map((p) => p[1]!);
+    if (procs.length === 0) out.push(["unknown process", port]);
+    else for (const proc of procs) out.push([proc, port]);
+  }
+  return [...new Map(out.map((l) => [l.join(":"), l])).values()];
+}
+
+interface LsblkNode {
+  type?: string | null;
+  fstype?: string | null;
+  mountpoint?: string | null;
+  mountpoints?: (string | null)[] | null;
+  children?: LsblkNode[];
+}
+
+/** Whether `/` sits on an encrypted block device (LUKS/dm-crypt/ZFS) in `lsblk -J` output; undefined if `/` is not found. */
+export function isRootEncrypted(lsblkJson: string): boolean | undefined {
+  let parsed: { blockdevices?: unknown };
+  try {
+    parsed = JSON.parse(lsblkJson) as { blockdevices?: unknown };
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed.blockdevices)) return undefined;
+  const walk = (nodes: LsblkNode[], enc: boolean): boolean | undefined => {
+    for (const node of nodes) {
+      const nextEnc = enc || node.type === "crypt" || node.fstype === "crypto_LUKS" || node.fstype === "zfs_member";
+      const mountedRoot = node.mountpoint === "/" || (Array.isArray(node.mountpoints) && node.mountpoints.includes("/"));
+      if (mountedRoot) return nextEnc;
+      if (Array.isArray(node.children)) {
+        const found = walk(node.children, nextEnc);
+        if (found !== undefined) return found;
+      }
+    }
+    return undefined;
+  };
+  return walk(parsed.blockdevices as LsblkNode[], false);
+}
+
+/** Simple wildcard match (* and ?) for OpenSSH Include globs. */
+const globMatch = (pattern: string, name: string) =>
+  new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".")}$`).test(name);
+
+/**
+ * Effective global directives of `/etc/ssh/sshd_config` (following `Include` in lexical order,
+ * stopping at the first `Match` block; first value wins, as in OpenSSH). Undefined if unreadable.
+ */
+export function parseSshdConfig(root = "/"): Record<string, string> | undefined {
+  const sshDir = join(root, "etc", "ssh");
+  const mainFile = join(sshDir, "sshd_config");
+  if (read(mainFile) === undefined) return undefined;
+  const out: Record<string, string> = {};
+  const visited = new Set<string>();
+  const parseFile = (file: string): void => {
+    if (visited.has(file)) return;
+    visited.add(file);
+    const text = read(file);
+    if (text === undefined) return;
+    for (const line of text.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const m = /^([A-Za-z]+)(?:\s*=\s*|\s+)(.+)$/.exec(trimmed);
+      if (!m) continue;
+      const key = m[1]!.toLowerCase();
+      if (key === "match") break;
+      const val = m[2]!.trim().replace(/^"(.*)"$/, "$1");
+      if (key === "include") {
+        for (const pat of val.split(/\s+/).filter(Boolean)) {
+          const target = pat.startsWith("/") ? join(root, pat.replace(/^\/+/, "")) : join(sshDir, pat);
+          if (target.includes("*") || target.includes("?")) {
+            const dir = dirname(target);
+            const mask = basename(target);
+            for (const entry of list(dir) ?? []) {
+              if ((entry.isFile() || entry.isSymbolicLink()) && globMatch(mask, entry.name)) parseFile(join(dir, entry.name));
+            }
+          } else {
+            parseFile(target);
+          }
+        }
+      } else if (!(key in out)) {
+        out[key] = val;
+      }
+    }
+  };
+  parseFile(mainFile);
+  return out;
+}
+
+const LINUX_UNITS = ["ufw", "firewalld", "nftables", "netfilter-persistent", "iptables", "ssh", "sshd", "ssh.socket", "sshd.socket"] as const;
+
+function linux(params: Params, env: Env, root = "/"): Outcome {
+  // On a real Linux host, /usr/sbin and /sbin may be absent from a non-root PATH (cron, Debian).
+  const extra = root === "/" ? ["/usr/sbin", "/sbin"] : [];
+  const virtContainer = run("systemd-detect-virt", ["--container"], env, { extra });
+  const isContainer = virtContainer?.code === 0 && virtContainer.out.trim() !== "" && virtContainer.out.trim() !== "none";
+  const virtAll = run("systemd-detect-virt", [], env, { extra });
+  const isPhysical = virtAll !== undefined && virtAll.code !== 0 && virtAll.out.trim() === "none";
+
+  const ssRes = run("ss", ["-H", "-tlnp"], env, { extra });
+  let rawListeners: [string, string][] | undefined;
+  if (ssRes && ssRes.code === 0) rawListeners = openSsListeners(ssRes.out);
+  else {
+    const lsofRes = run("lsof", ["+c", "0", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "cn"], env, { extra });
+    if (lsofRes && lsofRes.code === 0) rawListeners = openListeners(lsofRes.out);
+  }
+
+  const unitState = new Map<string, string>();
+  const sys = run("systemctl", ["is-active", ...LINUX_UNITS], env, { extra });
+  if (sys && sys.out.trim() !== "") {
+    const lines = sys.out.trimEnd().split("\n");
+    if (lines.length === LINUX_UNITS.length) {
+      LINUX_UNITS.forEach((u, i) => unitState.set(u, lines[i]!.trim()));
+    }
+  }
+
+  const ufwConf = read(join(root, "etc", "ufw", "ufw.conf"));
+  const aaEnabled = read(join(root, "sys", "module", "apparmor", "parameters", "enabled"));
+  const seEnforce = read(join(root, "sys", "fs", "selinux", "enforce"));
+  const sshdConfig = parseSshdConfig(root);
+
+  const hasSignal =
+    rawListeners !== undefined ||
+    unitState.size > 0 ||
+    ufwConf !== undefined ||
+    aaEnabled !== undefined ||
+    seEnforce !== undefined ||
+    sshdConfig !== undefined;
+  if (!hasSignal) return { skip: "no Linux security tools or sysfs available: nothing to check on this system" };
+
+  const out: Finding[] = [];
+
+  // 1. Disk encryption on physical Linux machines (skipped in VMs and containers, where storage is managed by the host).
+  if (!isContainer && isPhysical) {
+    const lsblk =
+      run("lsblk", ["-J", "-o", "NAME,TYPE,FSTYPE,MOUNTPOINTS"], env, { extra }) ??
+      undefined;
+    const lsblkOut =
+      lsblk && lsblk.code === 0
+        ? lsblk.out
+        : run("lsblk", ["-J", "-o", "NAME,TYPE,FSTYPE,MOUNTPOINT"], env, { extra })?.out;
+    if (lsblkOut && isRootEncrypted(lsblkOut) === false) {
+      out.push(finding("DISK-ENCRYPTION", "high",
+        "root filesystem (/) is not on an encrypted volume (LUKS/dm-crypt): the disk can be read without a passphrase if the machine is lost or stolen. Enable full-disk encryption (LUKS) on physical workstations."));
+    }
+  }
+
+  // 2. Mandatory Access Control: AppArmor or SELinux (skipped inside containers, controlled by the host kernel).
+  if (!isContainer) {
+    const aaOk = aaEnabled?.trim() === "Y" || (aaEnabled === undefined && run("aa-enabled", ["--quiet"], env, { extra })?.code === 0);
+    const seRaw = seEnforce?.trim();
+    const seCmd = seRaw === undefined ? run("getenforce", [], env, { extra })?.out.trim().toLowerCase() : undefined;
+    const seEnforcing = seRaw === "1" || seCmd === "enforcing";
+    const sePermissive = seRaw === "0" || seCmd === "permissive";
+    if (!aaOk && !seEnforcing) {
+      if (sePermissive) {
+        out.push(finding("MAC", "medium",
+          "SELinux is in permissive mode (not enforcing): violations are logged but not blocked. Run sudo setenforce 1 and set SELINUX=enforcing in /etc/selinux/config."));
+      } else {
+        out.push(finding("MAC", "medium",
+          "neither AppArmor nor SELinux is enforcing: processes run without mandatory access control. Enable AppArmor (sudo systemctl enable --now apparmor) or set SELinux to enforcing."));
+      }
+    }
+  }
+
+  // 3. Host firewall: UFW (ufw.conf ENABLED=yes; systemd marks ufw.service active even when ENABLED=no),
+  // firewalld, nftables, netfilter-persistent or iptables (skipped inside containers).
+  if (!isContainer) {
+    const ufwOn = ufwConf !== undefined && /^\s*ENABLED\s*=\s*yes\b/im.test(ufwConf) && (!unitState.has("ufw") || unitState.get("ufw") === "active");
+    const otherFwOn = ["firewalld", "nftables", "netfilter-persistent", "iptables"].some((u) => unitState.get(u) === "active");
+    if (!ufwOn && !otherFwOn) {
+      if (ufwConf !== undefined) {
+        out.push(finding("FIREWALL", "medium",
+          "UFW is installed but disabled (/etc/ufw/ufw.conf: ENABLED=no): every listening service is reachable from the network. Allow SSH first if connecting remotely (sudo ufw allow OpenSSH), then sudo ufw enable."));
+      } else {
+        out.push(finding("FIREWALL", "medium",
+          "no active firewall detected (ufw, firewalld, nftables): every listening service is reachable from the network. Enable a host firewall (for example: sudo ufw allow OpenSSH && sudo ufw enable, or sudo systemctl enable --now firewalld)."));
+      }
+    }
+  }
+
+  // 4. SSH server hardening when sshd is active.
+  const sshActive =
+    ["ssh", "sshd", "ssh.socket", "sshd.socket"].some((u) => unitState.get(u) === "active") ||
+    (rawListeners?.some(([cmd, port]) => cmd === "sshd" || port === "22") ?? false);
+  if (sshActive && sshdConfig) {
+    const passAuth = sshdConfig.passwordauthentication?.toLowerCase();
+    if (passAuth !== "no") {
+      out.push(finding("SSH-PASSWORD", "high",
+        `SSH server allows password authentication (${passAuth ? `PasswordAuthentication ${passAuth}` : "PasswordAuthentication unset, defaults to yes"}): vulnerable to credential brute-force. Verify key login works, then set "PasswordAuthentication no" in /etc/ssh/sshd_config.d/99-hardening.conf and reload sshd (sudo systemctl reload ssh).`));
+    }
+    if (sshdConfig.permitemptypasswords?.toLowerCase() === "yes") {
+      out.push(finding("SSH-PASSWORD", "high",
+        'SSH server has PermitEmptyPasswords yes: accounts without a password can log in over SSH. Remove it or set "PermitEmptyPasswords no" and reload sshd.',
+        undefined, "PermitEmptyPasswords"));
+    }
+    if (sshdConfig.permitrootlogin?.toLowerCase() === "yes") {
+      out.push(finding("SSH-ROOT", "high",
+        'SSH server has PermitRootLogin yes: root can log in with a password over SSH. Set "PermitRootLogin no" (or "prohibit-password") in /etc/ssh/sshd_config.d/99-hardening.conf and reload sshd (sudo systemctl reload ssh).'));
+    }
+  }
+
+  // 5. Open TCP ports on all interfaces.
+  if (rawListeners) out.push(...rawListeners.filter(allowed(params)).map(openPort));
+
+  return out;
 }
 
 /** TCP listeners and processes as Windows reports them (Get-NetTCPConnection, Get-Process). */
@@ -155,9 +370,10 @@ function windows(params: Params, env: Env): Outcome {
   return [...windowsFindings(status), ...ports];
 }
 
-export function check(params: Params = DEFAULTS, env: Env = process.env, platform: string = process.platform): Outcome {
+export function check(params: Params = DEFAULTS, env: Env = process.env, platform: string = process.platform, linuxRoot = "/"): Outcome {
   if (!params.allowedListeners.every((l) => typeof l === "string")) throw new Error("allowedListeners: list of strings expected");
   if (platform === "win32") return windows(params, env);
+  if (platform === "linux") return linux(params, env, linuxRoot);
   const mac = platform === "darwin" ? macos(env) : [];
   const ports = listeners(params, env);
   if (platform !== "darwin" && !ports) return { skip: "neither macOS nor lsof: nothing to check on this system" };

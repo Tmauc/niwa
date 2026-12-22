@@ -14,7 +14,7 @@ It is for a developer who lets agents work on their machine and wants to know, o
 ## Requirements
 
 - [Bun](https://bun.sh) (the version pinned in `package.json`) and git, on macOS, Linux or Windows 10/11 (Git for Windows; see the launchers below).
-- Optional: [gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or newer for the secret scan of K003 (without it, that check is `skipped`); `lsof` for the listening ports of K005 on Linux (built into macOS; Windows uses Windows PowerShell, built in).
+- Optional: [gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or newer for the secret scan of K003 (without it, that check is `skipped`); `ss` (iproute2, built into most Linux distributions, falling back to `lsof`) for the listening ports of K005 on Linux (`lsof` is built into macOS; Windows uses Windows PowerShell, built in).
 
 ## Installation
 
@@ -140,7 +140,7 @@ const urgent = diff.new.filter((f: any) => f.severity === "critical" || f.severi
 | [K002](kata/K002-credentials-hygiene/KATA.md) | machine + repo | Credentials hygiene: permissions of `~/.ssh`, of keys and of credential files; token in a remote URL or a `.npmrc`; `.env` tracked by git; `user.email` expected according to the path (`identities`) |
 | [K003](kata/K003-local-secrets/KATA.md) | machine + repo | Local secrets: gitleaks on the files git sees in the working tree (if installed); active production `kubectl`, `gcloud` or `aws` context |
 | [K004](kata/K004-repo-hygiene/KATA.md) | repo | Repository hygiene: old uncommitted changes, unpushed commits, branch without upstream, detached HEAD, repository without remote |
-| [K005](kata/K005-os-baseline/KATA.md) | machine | System baseline: FileVault, SIP, Gatekeeper, firewall (macOS); TCP ports listening on all interfaces |
+| [K005](kata/K005-os-baseline/KATA.md) | machine | System baseline: FileVault, SIP, Gatekeeper, firewall (macOS); LUKS, AppArmor/SELinux, firewall, SSH hardening (Linux); BitLocker, Defender, firewall (Windows); TCP ports listening on all interfaces |
 | [K011](kata/K011-agent-push-permission/KATA.md) | machine | No agent can push or deploy without confirmation: permissive rules of Claude Code, Codex and Antigravity (read-only) |
 | [K012](kata/K012-agent-extensions/KATA.md) | machine + repo | Agent extensions: MCP inventory, hook or MCP declared by a repository, unpinned package (`npx -y`, `uvx`), plaintext secret in an MCP server, invisible or bidi characters in instruction files |
 
