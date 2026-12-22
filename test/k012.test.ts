@@ -6,6 +6,7 @@ const char = (code: number) => String.fromCodePoint(code);
 const RLO = char(0x202e);
 const ZWSP = char(0x200b);
 const RUNNER_MAN = `${char(0x1f3c3)}${char(0x200d)}${char(0x2642)}${char(0xfe0f)}`;
+const JWT = ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"].join(".");
 const machine = (files: Record<string, string>, known: string[] = []) => check(tree(tempDir(), files), "machine", { knownMcpServers: known }, {});
 const repoCheck = (files: Record<string, string>) => check(tree(tempDir(), files), "repo", { knownMcpServers: [] }, {});
 const rules = (findings: { rule: string; id?: string; path?: string }[]) => findings.map((f) => `${f.rule} ${f.path} ${f.id ?? ""}`.trim());
@@ -101,8 +102,6 @@ describe("K012 repo scope", () => {
 });
 
 describe("K012 edge cases", () => {
-  const JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
-
   test("MCP-SECRET, a reference counts for a whole value, each argument and env value on its own", () => {
     expect(secretFields({ args: ["--dir", "$HOME", "--token", "ghp_REAL_BYPASSED_TOKEN_987654"] })).toEqual(["args[3]"]);
     expect(secretFields({ env: { DB_PASSWORD: "my$password12345" } })).toEqual(["env.DB_PASSWORD"]);
@@ -152,5 +151,54 @@ describe("K012 option values", () => {
   test("--token=<secret> holds its value, the next argument is not reported again", () => {
     expect(secretFields({ args: ["--token=ghp_REAL_TOKEN_1234567890", "/srv/data"] })).toEqual(["args[0]"]);
     expect(secretFields({ args: ["--token", "ghp_REAL_TOKEN_1234567890", "/srv/data"] })).toEqual(["args[1]"]);
+  });
+});
+
+describe("K012 Codex env-var reference fields", () => {
+  test("bearer_token_env_var, *_env_var, env_vars and env_http_headers accept valid env var names", () => {
+    expect(secretFields({ url: "https://mcp.example.org/mcp", bearer_token_env_var: "MCP_AUTH_TOKEN" })).toEqual([]);
+    expect(secretFields({ api_key_env_var: "MY_API_KEY", token_env_var: "API_TOKEN" })).toEqual([]);
+    expect(secretFields({ env_vars: ["API_TOKEN", "MCP_BEARER_TOKEN"] })).toEqual([]);
+    expect(secretFields({ env_http_headers: { Authorization: "MCP_AUTH_HEADER", "X-API-Key": "MY_API_KEY" } })).toEqual([]);
+  });
+
+  test("a real secret pasted into bearer_token_env_var, *_env_var, env_vars or env_http_headers still triggers MCP-SECRET", () => {
+    expect(secretFields({ bearer_token_env_var: "sk-proj-EXAMPLE1234567890abcdef" })).toEqual(["bearer_token_env_var"]);
+    expect(secretFields({ bearer_token_env_var: "ghp_EXAMPLEabcdefghijkl" })).toEqual(["bearer_token_env_var"]);
+    expect(secretFields({ bearer_token_env_var: "Bearer sk-proj-EXAMPLE1234567890" })).toEqual(["bearer_token_env_var"]);
+    expect(secretFields({ bearer_token_env_var: JWT })).toEqual(["bearer_token_env_var"]);
+    expect(secretFields({ bearer_token_env_var: "AKIAIOSFODNN7EXAMPLE" })).toEqual(["bearer_token_env_var"]);
+    expect(secretFields({ bearer_token_env_var: "my-plaintext-token-1234" })).toEqual(["bearer_token_env_var"]);
+    expect(secretFields({ bearer_token_env_var: "secret.with.dots.1234" })).toEqual(["bearer_token_env_var"]);
+    expect(secretFields({ bearer_token_env_var: "a1b2c3d4e5f6g7h8" })).toEqual(["bearer_token_env_var"]);
+    expect(secretFields({ api_key_env_var: "sk-proj-EXAMPLE1234567890abcdef" })).toEqual(["api_key_env_var"]);
+    expect(secretFields({ env_vars: ["API_TOKEN", "ghp_EXAMPLEabcdefghijkl"] })).toEqual(["env_vars[1]"]);
+    expect(secretFields({ env_http_headers: { Authorization: "Bearer sk-proj-EXAMPLE1234567890", "X-API-Key": "my-secret-value-1234" } })).toEqual([
+      "env_http_headers.Authorization",
+      "env_http_headers.X-API-Key",
+    ]);
+    // Literal fields without _env_var (bearer_token, http_headers, env) still flag uppercase values.
+    expect(secretFields({ bearer_token: "MCP_AUTH_TOKEN" })).toEqual(["bearer_token"]);
+    expect(secretFields({ http_headers: { Authorization: "MCP_AUTH_HEADER" } })).toEqual(["http_headers.Authorization"]);
+    expect(secretFields({ env: { GITHUB_TOKEN: "MCP_AUTH_TOKEN" } })).toEqual(["env.GITHUB_TOKEN"]);
+  });
+
+  test("end-to-end on .codex/config.toml: env var name passes, pasted secret triggers MCP-SECRET without leaking value", () => {
+    const toml = [
+      "[mcp_servers.my-server]",
+      'url = "https://mcp.example.org/mcp"',
+      'bearer_token_env_var = "MCP_AUTH_TOKEN"',
+      'env_vars = ["API_TOKEN", "MCP_BEARER_TOKEN"]',
+      'env_http_headers = { Authorization = "MCP_AUTH_HEADER", "X-API-Key" = "MY_API_KEY" }',
+      "",
+      "[mcp_servers.leaked]",
+      'url = "https://mcp.example.org/leaked"',
+      'bearer_token_env_var = "sk-proj-EXAMPLEs3cr3tvalue1234"',
+    ].join("\n");
+    const findings = machine({ ".codex/config.toml": toml }, ["my-server", "leaked"]);
+    expect(rules(findings)).toEqual(["MCP-SECRET .codex/config.toml leaked: bearer_token_env_var"]);
+    expect(findings[0]!.severity).toBe("high");
+    expect(JSON.stringify(findings)).not.toContain("s3cr3tvalue");
+    expect(JSON.stringify(findings)).not.toContain("sk-proj-");
   });
 });

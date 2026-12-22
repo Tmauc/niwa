@@ -124,6 +124,15 @@ const leaks = (text: string) => {
 };
 
 /**
+ * A bare environment variable name (POSIX uppercase convention, e.g. `MCP_AUTH_TOKEN`), as expected by
+ * Codex `*_env_var` fields (`bearer_token_env_var`) and `env_http_headers`. A value that already matches
+ * a known secret shape on its own (e.g. `AKIA…`) is never treated as a variable name.
+ */
+const ENV_VAR_NAME = /^_*[A-Z][A-Z0-9_]*$/;
+const ENV_VAR_KEY = /(?:^|_)env_var$/;
+const isEnvVarName = (value: string) => ENV_VAR_NAME.test(value) && !leaks(value);
+
+/**
  * Fields of a server holding a secret in clear, each value on its own: a string field, an entry of a
  * map (env, headers), an argument (with the option before it: --token xyz). Never their value.
  */
@@ -131,6 +140,7 @@ export function secretFields(spec: Json): string[] {
   const out: string[] = [];
   for (const [key, value] of Object.entries(spec)) {
     if (isString(value)) {
+      if (ENV_VAR_KEY.test(key) && isEnvVarName(value)) continue;
       if (value.length >= 8 && leaks(`${key}=${value}`)) out.push(key);
     } else if (Array.isArray(value)) {
       value.forEach((v, i) => {
@@ -140,7 +150,12 @@ export function secretFields(spec: Json): string[] {
         if (isString(v) && leaks(flag ? `${before} ${v}` : v)) out.push(`${key}[${i}]`);
       });
     } else {
-      for (const [k, v] of Object.entries(asObject(value))) if (isString(v) && v.length >= 8 && leaks(`${k}=${v}`)) out.push(`${key}.${k}`);
+      const envVarValues = key === "env_http_headers";
+      for (const [k, v] of Object.entries(asObject(value))) {
+        if (!isString(v)) continue;
+        if (envVarValues && isEnvVarName(v)) continue;
+        if (v.length >= 8 && leaks(`${k}=${v}`)) out.push(`${key}.${k}`);
+      }
     }
   }
   return out;
@@ -186,7 +201,7 @@ function serverFindings(servers: Server[], base: string, fromRepo: boolean, know
     }
     for (const field of secretFields(spec)) {
       out.push(finding("MCP-SECRET", "high",
-        `MCP server "${name}": ${field} contains a plaintext secret. Revoke it if it may have leaked, put it in an environment variable (or the keychain) and reference it: "\${NAME}" (Claude, Gemini, Antigravity), env_vars = ["NAME"] (Codex).`, path, `${name}: ${field}`));
+        `MCP server "${name}": ${field} contains a plaintext secret. Revoke it if it may have leaked, put it in an environment variable (or the keychain) and reference it: "\${NAME}" (Claude, Gemini, Antigravity), env_vars = ["NAME"] or bearer_token_env_var = "NAME" (Codex).`, path, `${name}: ${field}`));
     }
   }
   return out;

@@ -17,7 +17,7 @@
 | `REPO-HOOK` | repository | high | a hook declared by the repository (Claude, Gemini): the command runs on every agent event |
 | `REPO-MCP` | repository | medium | an MCP server declared by the repository |
 | `UNPINNED` | both | medium | `npx`, `bunx`, `pnpx`, `uvx`, `pnpm dlx`, `npm exec`, `uv tool run` on a package without an exact version (`pkg@1.2.3`, `pkg==1.2.3`), in an MCP server or a hook (including `-p`/`--package`, `--from`, `--with` and `sh -c "npx -y x"`) |
-| `MCP-SECRET` | both | high | a plaintext secret in an MCP server (`env`, `headers`, URL, `args`, other field; `id` = `<server>: <field>`, such as `github: env.GITHUB_TOKEN` or `api: args[2]`). A whole-value reference (`${VAR}`, `$VAR`, `{env:VAR}`, `Bearer ${TOKEN}`) is not one. The value is never quoted |
+| `MCP-SECRET` | both | high | a plaintext secret in an MCP server (`env`, `headers`, URL, `args`, other field; `id` = `<server>: <field>`, such as `github: env.GITHUB_TOKEN` or `api: args[2]`). A whole-value reference (`${VAR}`, `$VAR`, `{env:VAR}`, `Bearer ${TOKEN}`) or an environment variable name in `*_env_var` / `env_http_headers` (Codex `bearer_token_env_var`) is not one. The value is never quoted |
 | `HIDDEN-CHARS` | both | high | invisible or bidi characters (U+061C, U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069, U+FEFF outside the start of a file, tags U+E0000 to U+E007F, variation selectors U+E0100 to U+E01EF) in an instruction file; the emoji joiner is allowed |
 | `MCP-INVENTORY` | machine | low | inventory: each user MCP server absent from `knownMcpServers` |
 
