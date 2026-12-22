@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import {
   accessSync,
+  chmodSync,
   constants,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -294,14 +296,62 @@ export default defineWorkflow('ci', {
         name: 'Run test suite (bun test)',
         async do(ctx) {
           const junitPath = join(ctx.workspace, 'junit.xml')
+          const runAsRootOnLinux = process.platform === 'linux' && process.getuid?.() === 0
+          let stageDir: string | undefined
           try {
-            const { code } = await ctx.sh.nothrow`bun test --reporter=junit --reporter-outfile=junit.xml`
+            let code: number
+            if (runAsRootOnLinux) {
+              // Drop CAP_DAC_OVERRIDE / CAP_DAC_READ_SEARCH so chmod 000 tests (e.g. test/hostile.test.ts)
+              // enforce POSIX permissions even when the CI container runs as uid 0.
+              const canDropCaps =
+                await ctx.sh.nothrow`setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search bun --version`
+              if (canDropCaps.code === 0) {
+                ;({ code } =
+                  await ctx.sh.nothrow`setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search bun test --reporter=junit --reporter-outfile=junit.xml`)
+              } else {
+                // Fallback when CAP_SETPCAP is unavailable: run as nobody (65534:65534) with world-readable tools and writable HOME/out.
+                stageDir = mkdtempSync(join(tmpdir(), 'niwa-ci-test-'))
+                const binDir = join(stageDir, 'bin')
+                const fakeHome = join(stageDir, 'home')
+                const outDir = join(stageDir, 'out')
+                mkdirSync(binDir, { recursive: true })
+                mkdirSync(fakeHome, { recursive: true })
+                mkdirSync(outDir, { recursive: true })
+                chmodSync(stageDir, 0o755)
+                chmodSync(binDir, 0o755)
+                chmodSync(fakeHome, 0o777)
+                chmodSync(outDir, 0o777)
+                for (const tool of ['bun', 'gitleaks']) {
+                  const found = await ctx.sh.nothrow`command -v ${tool}`
+                  const srcBin = found.stdout.trim()
+                  if (found.code === 0 && srcBin) {
+                    const dstBin = join(binDir, tool)
+                    copyFileSync(srcBin, dstBin)
+                    chmodSync(dstBin, 0o755)
+                  }
+                }
+                const stageJunit = join(outDir, 'junit.xml')
+                const testPath = `${binDir}:${ctx.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'}`
+                const hasSetpriv = (await ctx.sh.nothrow`command -v setpriv`).code === 0
+                if (hasSetpriv) {
+                  ;({ code } =
+                    await ctx.sh.nothrow`env PATH=${testPath} HOME=${fakeHome} setpriv --reuid=65534 --regid=65534 --clear-groups bun test --reporter=junit --reporter-outfile=${stageJunit}`)
+                } else {
+                  ;({ code } =
+                    await ctx.sh.nothrow`su -s /bin/sh nobody -c ${`PATH="${testPath}" HOME="${fakeHome}" bun test --reporter=junit --reporter-outfile="${stageJunit}"`}`)
+                }
+                if (existsSync(stageJunit)) copyFileSync(stageJunit, junitPath)
+              }
+            } else {
+              ;({ code } = await ctx.sh.nothrow`bun test --reporter=junit --reporter-outfile=junit.xml`)
+            }
             if (existsSync(junitPath)) {
               await report({ file: 'junit.xml', format: 'junit' }).do(ctx)
             }
             if (code !== 0) throw new Error(`bun test exited with code ${code}`)
           } finally {
             rmSync(junitPath, { force: true })
+            if (stageDir) rmSync(stageDir, { recursive: true, force: true })
           }
         },
       },

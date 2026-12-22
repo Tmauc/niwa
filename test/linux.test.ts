@@ -239,11 +239,14 @@ describe("K005 on Linux", () => {
     expect(check(DEFAULTS, { PATH: bin({}) }, "linux", tempDir())).toMatchObject({ skip: expect.stringContaining("no Linux security tools") });
   });
 
-  test.if(LINUX)("the real check on this Linux machine: a list of findings with known rules", () => {
+  test.if(LINUX)("the real check on this Linux machine: a list of findings with known rules (or skip in minimal containers)", () => {
     const out = check();
-    expect(Array.isArray(out)).toBe(true);
-    for (const f of out as { rule: string }[]) {
-      expect(["DISK-ENCRYPTION", "MAC", "FIREWALL", "SSH-PASSWORD", "SSH-ROOT", "OPEN-PORT"]).toContain(f.rule);
+    if (Array.isArray(out)) {
+      for (const f of out) {
+        expect(["DISK-ENCRYPTION", "MAC", "FIREWALL", "SSH-PASSWORD", "SSH-ROOT", "OPEN-PORT"]).toContain(f.rule);
+      }
+    } else {
+      expect(out).toMatchObject({ skip: expect.any(String) });
     }
   });
 });
