@@ -10,5 +10,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "test", "kata"]
+  "include": ["src", "test", "kata"],
+  "exclude": ["node_modules", "dist", ".source"]
 }
