@@ -16,7 +16,7 @@
 
 This repository is authoritative on **TanStack Source** (`mauc/niwa`, GitHub Sync ON with `Tmauc/niwa`). Keep these instructions scoped to this repository only — never run `src agent setup` globally nor `src agent listen --install`.
 
-- **CLI**: use `/Users/mauc/.source/bin/src`.
+- **CLI**: use `src` from `PATH`, else `~/.source/bin/src` (same command on macOS, Linux and Windows).
 - **Remote**: ensure `source` points to `https://source.tanstack.com/@mauc/niwa.git`.
 - **Push & PRs**:
   - Push branches with `src repo push source HEAD` (or `git push source HEAD`).
