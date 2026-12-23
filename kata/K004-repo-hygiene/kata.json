@@ -5,10 +5,12 @@
   "check": "check.ts",
   "params": {
     "staleDays": 7,
-    "unpushedDays": 7
+    "unpushedDays": 7,
+    "highCommits": 10
   },
   "paramsDoc": {
     "staleDays": "age (days, from the modification date) beyond which an uncommitted modified or new file is reported",
-    "unpushedDays": "age (days, commit date) beyond which a local commit missing from every remote is reported"
+    "unpushedDays": "age (days, commit date) beyond which a local commit missing from every remote is reported",
+    "highCommits": "number of commits on no remote from which the finding is high"
   }
 }

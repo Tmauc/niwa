@@ -4,11 +4,12 @@
 import { join } from "node:path";
 import { kataParams } from "../../src/catalog";
 import { type Env, changedFiles, finding, git, lstat, main } from "../../src/kit";
-import type { Finding } from "../../src/run";
+import { type Finding, plural } from "../../src/run";
 
 export interface Params {
   staleDays: number;
   unpushedDays: number;
+  highCommits: number;
 }
 
 export const DEFAULTS = kataParams<Params>(import.meta.dir);
@@ -58,11 +59,13 @@ function branches(dir: string, remote: string, params: Params, env: Env, now: nu
     const age = now - oldest(local);
     if (age <= params.unpushedDays * DAY) continue;
     const what = `${local.length} commit(s) on no remote, the oldest ${days(age)} d ago`;
+    // A branch deleted on the remote was most often merged there, squashed: its commits are rarely the only copy.
+    const severity = local.length >= params.highCommits && track !== "[gone]" ? "high" : "medium";
     if (upstream) {
-      out.push(finding("UNPUSHED", "medium", `branch "${branch}": ${what}, ahead of ${short(upstream)}. git push ${upstreamRemote || remote} ${branch}`, undefined, branch));
+      out.push(finding("UNPUSHED", severity, `branch "${branch}": ${what}, ahead of ${short(upstream)}. git push ${upstreamRemote || remote} ${branch}`, undefined, branch));
     } else {
       const why = track === "[gone]" ? `: its upstream ${short(upstreamRef)} was deleted` : upstreamRef ? `: its upstream ${short(upstreamRef)} is a local branch` : "without upstream";
-      out.push(finding("NO-UPSTREAM", "medium",
+      out.push(finding("NO-UPSTREAM", severity,
         `branch "${branch}" ${why}, ${what}. git push -u ${remote} ${branch}; or, if this work is abandoned or already merged elsewhere, delete the branch (git branch -D ${branch}).`,
         undefined, branch));
     }
@@ -87,8 +90,9 @@ export function check(dir: string, params: Params = DEFAULTS, env: Env = process
   const out = [...staleChanges(dir, params, env, now), ...detached(dir, params, env, now)];
   const remotes = git(dir, ["remote"], env).out.split("\n").filter(Boolean);
   if (remotes.length === 0) {
-    out.push(finding("NO-REMOTE", "medium",
-      "no remote: this repository only exists on this machine. git remote add origin <url> && git push -u origin --all; if intended (sandbox), add a niwa ignore."));
+    const commits = Number(git(dir, ["rev-list", "--count", "--all"], env).out);
+    out.push(finding("NO-REMOTE", commits >= params.highCommits ? "high" : "medium",
+      `no remote: this repository (${plural(commits, "commit")}) only exists on this machine. git remote add origin <url> && git push -u origin --all; if intended (sandbox), add a niwa ignore.`));
   } else {
     out.push(...branches(dir, remotes.includes("origin") ? "origin" : remotes[0]!, params, env, now));
   }
