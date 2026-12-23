@@ -204,6 +204,7 @@ interface ParsedManifest {
   manifestVersion: number | undefined;
   allSites: boolean;
   powerful: { name: string; label: string }[];
+  updateUrl: string | undefined;
 }
 
 function lookupLocaleMessage(doc: Json, key: string): string | undefined {
@@ -299,7 +300,7 @@ function parseManifestObject(obj: Json, name: string | undefined, issues: string
       powerful.push({ name: p, label });
     }
   }
-  return { name, manifestVersion: mv, allSites, powerful };
+  return { name, manifestVersion: mv, allSites, powerful, updateUrl: isString(obj.update_url) ? obj.update_url : undefined };
 }
 
 function readManifestFromDir(extDir: string): { ok: true; manifest: ParsedManifest; issues: string[] } | { ok: false; reason: string } {
@@ -452,6 +453,7 @@ interface ChromiumExtPref {
   byDefault?: boolean;
   path?: string;
   manifestVersion?: string;
+  updateUrl?: string;
 }
 
 function isDisabledByReasons(val: unknown): boolean {
@@ -483,6 +485,7 @@ function extractExtensionSettings(doc: Json, file: string, errors: string[]): Ma
       byDefault: raw.was_installed_by_default === true,
       path: isString(raw.path) ? raw.path : undefined,
       manifestVersion: isString(manifestObj.version) ? manifestObj.version : undefined,
+      updateUrl: isString(manifestObj.update_url) ? manifestObj.update_url : undefined,
     });
   }
   return result;
@@ -565,10 +568,23 @@ function findChromiumManifestDir(profileDir: string, extId: string, pref: Chromi
 
 const FROM_STORE = "added by another program on this computer, from the official store";
 
-function sideloadReasonChromium(pref: ChromiumExtPref): string | undefined {
+function isOfficialStoreUpdateUrl(browser: BrowserId, url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.hostname === "clients2.google.com" && parsed.pathname === "/service/update2/crx") return true;
+    return browser === "edge" && parsed.hostname === "edge.microsoft.com" && parsed.pathname === "/extensionwebstorebase/v1/crx";
+  } catch {
+    return false;
+  }
+}
+
+function sideloadReasonChromium(browser: BrowserId, pref: ChromiumExtPref, manifestUpdateUrl?: string): string | undefined {
   if (pref.location === LOC_UNPACKED) return "loaded unpacked (developer mode)";
   if (pref.location === LOC_COMMAND_LINE) return "loaded from the command line";
   if (pref.location === LOC_EXTERNAL_PREF_DOWNLOAD && pref.fromWebstore) {
+    const badUpdateUrl = [manifestUpdateUrl, pref.updateUrl].some((u) => u !== undefined && u.trim() !== "" && !isOfficialStoreUpdateUrl(browser, u));
+    if (badUpdateUrl) return "sideloaded from an external source";
     // The browser itself brings a few of these, such as Google Docs Offline.
     return pref.byDefault ? undefined : FROM_STORE;
   }
@@ -620,8 +636,10 @@ function checkChromiumProfile(
           state: sec.state ?? prev.state,
           disableReasons: sec.disableReasons ?? prev.disableReasons,
           fromWebstore: sec.fromWebstore ?? prev.fromWebstore,
+          byDefault: sec.byDefault,
           path: sec.path ?? prev.path,
           manifestVersion: sec.manifestVersion ?? prev.manifestVersion,
+          updateUrl: sec.updateUrl ?? prev.updateUrl,
         });
       }
     }
@@ -639,7 +657,6 @@ function checkChromiumProfile(
     const policyForced = pref.location !== undefined && POLICY_LOCATIONS.has(pref.location);
     const disabled = pref.state === 0 || pref.disableReasons;
     const enabled = !disabled;
-    const sideloadReason = policyForced ? undefined : sideloadReasonChromium(pref);
 
     if (!enabled) {
       if (policyForced) findings.push(policyForcedFinding(browser, profileRel, extId, undefined));
@@ -658,6 +675,7 @@ function checkChromiumProfile(
       errors.push(`${profileRel} (${findingId(browser, extId)}): ${located.error}`);
     }
 
+    const sideloadReason = policyForced ? undefined : sideloadReasonChromium(browser, pref, manifest?.updateUrl);
     emitExtensionFindings(browser, profileRel, extId, { enabled, policyForced, sideloadReason, manifest }, findings);
   }
 }
@@ -668,6 +686,17 @@ function isAmoUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
     return parsed.protocol === "https:" && parsed.hostname === "addons.mozilla.org";
+  } catch {
+    return false;
+  }
+}
+
+function isMozillaUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === "mozilla.org" || host.endsWith(".mozilla.org") || host.endsWith(".mozilla.net") || host.endsWith(".mozilla.com");
   } catch {
     return false;
   }
@@ -688,9 +717,12 @@ function sideloadReasonFirefox(addon: Json): string | undefined {
   if (isUnpackedFirefox(addon)) return "loaded unpacked (developer mode)";
   if (FIREFOX_EXTERNAL_LOCATIONS.has(loc)) return "sideloaded from an external source";
   if (addon.signedState === 0 || addon.signedState === -1) return "not signed by Mozilla";
+  const hasSource = isString(addon.sourceURI) && addon.sourceURI.trim() !== "";
   // 3 (system) and 4 (privileged): keys only Mozilla has, for the parts of Firefox it updates as add-ons.
-  if (addon.signedState === 3 || addon.signedState === 4) return undefined;
-  if (isString(addon.sourceURI) && addon.sourceURI.trim() !== "" && !isAmoUrl(addon.sourceURI)) {
+  if (addon.signedState === 3 || addon.signedState === 4) {
+    return hasSource && !isMozillaUrl(addon.sourceURI as string) ? "not installed from addons.mozilla.org" : undefined;
+  }
+  if (hasSource && !isAmoUrl(addon.sourceURI as string)) {
     return "not installed from addons.mozilla.org";
   }
   return undefined;

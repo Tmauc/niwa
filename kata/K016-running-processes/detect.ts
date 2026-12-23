@@ -3,6 +3,7 @@
 import { basename, dirname, posix, win32 } from "node:path";
 import { finding } from "../../src/kit";
 import { clean } from "../../src/redact";
+import { lostCounts } from "../../src/kit";
 import { type Finding, type Severity, fingerprint } from "../../src/run";
 
 export interface ProcessInfo {
@@ -173,9 +174,11 @@ const WIN_KERNEL_NAMES = new Set(["system idle process", "system", "registry", "
 
 /** Parses JSON output from Windows PowerShell `Get-CimInstance Win32_Process`. */
 export function parseWinProcesses(output: unknown): { processes: ProcessInfo[]; unread: number } {
-  const rows = output === null || output === undefined ? [] : Array.isArray(output) ? output : [output];
+  const wrapped = typeof output === "object" && output !== null && !Array.isArray(output) && ("processes" in output || "lost" in output);
+  const rawList = wrapped ? (output as Record<string, unknown>).processes : output;
+  const rows = rawList === null || rawList === undefined ? [] : Array.isArray(rawList) ? rawList : [rawList];
   const processes: ProcessInfo[] = [];
-  let unread = 0;
+  let unread = wrapped ? lostCounts((output as Record<string, unknown>).lost).reduce((sum, [, n]) => sum + n, 0) : 0;
   for (const row of rows) {
     if (typeof row !== "object" || row === null) {
       unread++;

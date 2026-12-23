@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { DEFAULTS, type Entry, type WinStatus, check, entryFindings, launchdEntry, packageFiles, parseCrontab, parseUnit, preloads, profileFindings, windowsFindings } from "../kata/K008-persistence/check";
+import { DEFAULTS, type Entry, type WinStatus, WIN_SCRIPT, check, entryFindings, launchdEntry, packageFiles, parseCrontab, parseUnit, preloads, profileFindings, windowsFindings } from "../kata/K008-persistence/check";
 import { type Context, hiddenCode, programs, suspicious } from "../kata/K008-persistence/suspicious";
 import { parsePlist } from "../src/plist";
 import { interpret } from "../src/run";
@@ -153,6 +153,23 @@ describe("K008 entries", () => {
     expect(brief(windowsFindings(status, WIN))).toEqual(["AUTOSTART low OneDrive", "AUTOSTART high x.lnk", "AUTOSTART low \\GoogleUpdater", "AUTOSTART high \\Microsoft\\Windows\\Fake", "PROFILE high line"]);
     expect(brief(windowsFindings({ run: [], startup: [], tasks: null, profiles: [] }, WIN))).toEqual(["UNREAD low tasks"]);
     expect(check(tempDir(), DEFAULTS, { PATH: tempDir(), SystemRoot: tempDir() }, "win32")).toMatchObject({ skip: expect.stringContaining("PowerShell not found") });
+  });
+
+  test("WIN_SCRIPT isolates per-entry failures in run, startup, tasks and profiles", () => {
+    expect(WIN_SCRIPT).toMatch(/foreach \(\$n in 'Run', 'RunOnce'\) \{ try \{[\s\S]*miss 'run'/);
+    expect(WIN_SCRIPT).toMatch(/Get-ChildItem -LiteralPath \$d -File -Force \|/);
+    expect(WIN_SCRIPT).toMatch(/try \{ \$l = \$w\.CreateShortcut\(\$_\.FullName\);[\s\S]{0,120}\} catch \{ miss 'startup' \}/);
+    expect(WIN_SCRIPT).toMatch(/Get-ScheduledTask[\s\S]*ForEach-Object \{ try \{[\s\S]*miss 'task-actions'[\s\S]*miss 'tasks'/);
+    expect(WIN_SCRIPT).toMatch(/foreach \(\$p in \$paths\) \{ try \{ if \(Test-Path[\s\S]*miss 'profiles'/);
+  });
+
+  test("Windows lost counts produce UNREAD findings; absent or empty lost adds none", () => {
+    const clean: WinStatus = { run: [], startup: [], tasks: [], profiles: [] };
+    expect(windowsFindings(clean, WIN)).toEqual([]);
+    expect(windowsFindings({ ...clean, lost: {} }, WIN)).toEqual([]);
+    const out = windowsFindings({ ...clean, lost: { startup: 1, tasks: 3, zero: 0 } }, WIN);
+    expect(brief(out)).toEqual(["UNREAD low lost:startup", "UNREAD low lost:tasks"]);
+    expect(out[1]!.message).toContain("3 item(s)");
   });
 });
 

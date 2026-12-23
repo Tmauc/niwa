@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { utimesSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULTS, type WinStatus, aptProblems, check, macFindings, parseAptConfig, parseAptSimulation, pendingKernel, windowsFindings } from "../kata/K007-updates/check";
+import { DEFAULTS, type WinStatus, WIN_SCRIPT, aptProblems, check, macFindings, parseAptConfig, parseAptSimulation, pendingKernel, windowsFindings } from "../kata/K007-updates/check";
 import { parsePlist } from "../src/plist";
 import { tempDir, tree } from "./helpers";
 
@@ -189,5 +189,22 @@ describe("K007 on macOS and Windows (fixtures)", () => {
     expect(win({ pending: null, reboot: null })).toEqual(["UNREAD pending updates, reboot low"]);
     expect(check(DEFAULTS, { PATH: tempDir(), SystemRoot: tempDir() }, "win32")).toMatchObject({ skip: expect.stringContaining("PowerShell not found") });
     expect(check(DEFAULTS, {}, "freebsd")).toMatchObject({ skip: expect.stringContaining("neither Linux") });
+  });
+
+  test("WIN_SCRIPT guards utc conversion, pending loop and reboot fallback", () => {
+    expect(WIN_SCRIPT).toMatch(/function utc\(\$d, \$k\)\s*\{\s*try\s*\{[\s\S]*miss \$k/);
+    expect(WIN_SCRIPT).toMatch(/\.Updates[\s\S]*ForEach-Object\s*\{\s*try\s*\{[\s\S]*miss 'pending'/);
+    expect(WIN_SCRIPT).toMatch(/try\s*\{\s*\$o\.reboot\s*=[\s\S]*\}\s*catch\s*\{\}[\s\S]*RebootPending/);
+  });
+
+  test("Windows lost counts produce UNREAD findings; absent or empty lost adds none", () => {
+    expect(win({})).toEqual([]);
+    expect(win({ lost: {} })).toEqual([]);
+    const out = windowsFindings({ ...safe, lost: { pending: 2, "pending-dates": 1, zero: 0 } }, DEFAULTS, NOW);
+    expect(out.map((f) => `${f.rule} ${f.severity} ${f.id}`)).toEqual([
+      "UNREAD low lost:pending",
+      "UNREAD low lost:pending-dates",
+    ]);
+    expect(out[0]!.message).toContain("2 item(s)");
   });
 });

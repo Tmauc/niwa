@@ -20,7 +20,7 @@ import {
   parseTimeshiftDirDate,
   sanitizeLocalPath,
 } from "../kata/K018-backups/analyze";
-import { DEFAULTS, type WinBackupStatus, check, parseLaunchctlList, parseMacTimeMachine, parseSystemdShow, parseWinBackups } from "../kata/K018-backups/check";
+import { DEFAULTS, WIN_SCRIPT, type WinBackupStatus, check, parseLaunchctlList, parseMacTimeMachine, parseSystemdShow, parseWinBackups } from "../kata/K018-backups/check";
 import { WINDOWS, cli, tempDir, tree } from "./helpers";
 
 const NOW = new Date("2026-12-23T12:00:00Z");
@@ -569,7 +569,8 @@ describe("K018 on macOS and Windows (simulated)", () => {
     expect(unread.unread?.id).toBe("time-machine");
   });
 
-  test("launchctl list failure is visible for an installed backup agent", () => {
+  // The fake commands are shell scripts.
+  test.skipIf(WINDOWS)("launchctl list failure is visible for an installed backup agent", () => {
     const home = tree(tempDir(), {
       "Library/LaunchAgents/daily.plist": "<plist><dict><key>Label</key><string>daily</string><key>ProgramArguments</key><array><string>restic</string><string>backup</string><string>/Users</string></array></dict></plist>",
     });
@@ -597,7 +598,8 @@ describe("K018 on macOS and Windows (simulated)", () => {
     expect(exits.get("com.apple.Finder")).toBe(0);
   });
 
-  test("macOS full check via fake tmutil, launchctl, and LaunchAgents plist (marker in env never leaked)", () => {
+  // The fake commands are shell scripts.
+  test.skipIf(WINDOWS)("macOS full check via fake tmutil, launchctl, and LaunchAgents plist (marker in env never leaked)", () => {
     const home = tree(tempDir(), {
       "Library/LaunchAgents/com.example.restic.plist": `<plist version="1.0"><dict>
 <key>Label</key><string>com.example.restic</string>
@@ -634,6 +636,36 @@ describe("K018 on macOS and Windows (simulated)", () => {
     const status = (lastTaskResult: number | null) => parseWinBackups({ tasks: [{ ...task, lastTaskResult }] });
     expect(status(null).unread.map((u) => u.id)).toContain("tasks");
     expect(status(0x00041303).unread.map((u) => u.id)).not.toContain("tasks");
+  });
+
+  test("a task result above 2^31 (an HRESULT, 0x80070002) is a failure, and does not lose the list of tasks", () => {
+    const tasks = [{ name: "Daily", command: "restic backup D:/Work", lastRunTime: ago(1).toISOString(), lastTaskResult: 0x80070002 }];
+    expect(analyzeBackups(parseWinBackups({ tasks }), DEFAULTS, NOW).map((f) => f.rule)).toContain("BACKUP-FAILED");
+    // [int] threw on seven tasks of a real PC, and every task was gone with them.
+    expect(WIN_SCRIPT).not.toContain("[int]$info");
+  });
+
+  test("WIN_SCRIPT isolates per-element failures and never turns null LastTaskResult into 0", () => {
+    // [long]$null evaluates to 0 (S_OK) in PowerShell, falsely marking an unreadable result as success.
+    expect(WIN_SCRIPT).not.toMatch(/if\s*\(\$info\)\s*\{\s*\[long\]\$info\.LastTaskResult/);
+    expect(WIN_SCRIPT).toContain("$null -ne $info.LastTaskResult");
+    expect(WIN_SCRIPT).toMatch(/Get-ScheduledTask[\s\S]*ForEach-Object\s*\{\s*try\s*\{[\s\S]*miss 'task-actions'[\s\S]*miss 'task-times'[\s\S]*miss 'task-results'[\s\S]*miss 'tasks'/);
+    expect(WIN_SCRIPT).toMatch(/try\s*\{\s*if\s*\(Test-Path -LiteralPath \$cat\)[\s\S]*\$fh\.unread = \$true; miss 'file-history'/);
+    expect(WIN_SCRIPT).toMatch(/resticCacheDates = @\(Get-ChildItem[\s\S]*ForEach-Object\s*\{\s*try\s*\{[\s\S]*miss 'restic-cache'/);
+    expect(WIN_SCRIPT).not.toContain("-ErrorAction SilentlyContinue");
+  });
+
+  test("Windows lost counts produce UNREAD findings; absent or empty lost adds none", () => {
+    const base: WinBackupStatus = {
+      fileHistory: { configured: true, enabled: true, targetPath: "D:\\FH", lastBackup: ago(1).toISOString(), lastFailed: false, unread: false },
+      windowsBackup: { configured: false, targetDrive: null, lastBackup: null, lastFailed: null, unread: false },
+      tasks: [],
+    };
+    expect(analyzeBackups(parseWinBackups(base), DEFAULTS, NOW)).toEqual([]);
+    expect(analyzeBackups(parseWinBackups({ ...base, lost: {} }), DEFAULTS, NOW)).toEqual([]);
+    const out = analyzeBackups(parseWinBackups({ ...base, lost: { tasks: 2, "restic-cache": 1, zero: 0 } }), DEFAULTS, NOW);
+    expect(summary(out)).toEqual(["UNREAD lost-tasks low", "UNREAD lost-restic-cache low"]);
+    expect(out[0]!.message).toContain("2 item(s)");
   });
 
   test("queued and ready tasks have no completed run to call a failure", () => {

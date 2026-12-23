@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULTS, type WinStatus, check, isRootEncrypted, openListeners, parseSshdConfig, privilegedGroups, sudoersFindings, windowsFindings } from "../kata/K005-os-baseline/check";
+import { DEFAULTS, type WinStatus, WIN_SCRIPT, check, isRootEncrypted, openListeners, parseSshdConfig, privilegedGroups, sudoersFindings, windowsFindings } from "../kata/K005-os-baseline/check";
 import { WINDOWS, tempDir, tree } from "./helpers";
 
 const bin = (scripts: Record<string, string>) => tree(tempDir(), Object.fromEntries(Object.entries(scripts).map(([name, body]) => [name, `#!/bin/sh\n${body}\n`])));
@@ -144,5 +144,28 @@ describe("K005 os-baseline", () => {
       listeners: [],
     };
     expect(rules(windowsFindings(bad))).toEqual(["DEFENDER", "FIREWALL"]);
+  });
+
+  test("WIN_SCRIPT isolates per-element failures in firewall and listeners", () => {
+    expect(WIN_SCRIPT).toMatch(/Get-NetFirewallProfile[\s\S]*ForEach-Object\s*\{\s*try\s*\{[\s\S]*miss 'firewall'/);
+    expect(WIN_SCRIPT).toMatch(/Get-NetTCPConnection[\s\S]*ForEach-Object\s*\{\s*try\s*\{[\s\S]*miss 'listeners'/);
+  });
+
+  test("Windows lost counts produce UNREAD findings; absent or empty lost adds none", () => {
+    const ok: WinStatus = {
+      bitlocker: 1,
+      defender: { mode: "Normal", av: true, rtp: true },
+      firewall: [{ name: "Private", enabled: "True" }],
+      listeners: [],
+    };
+    expect(windowsFindings(ok)).toEqual([]);
+    expect(windowsFindings({ ...ok, lost: {} })).toEqual([]);
+    const withLoss = windowsFindings({ ...ok, lost: { firewall: 1, listeners: 2, empty: 0 } });
+    expect(withLoss.map((f) => `${f.rule} ${f.severity} ${f.id}`)).toEqual([
+      "UNREAD low lost:firewall",
+      "UNREAD low lost:listeners",
+    ]);
+    expect(withLoss[0]!.message).toContain("1 item(s)");
+    expect(withLoss[1]!.message).toContain("2 item(s)");
   });
 });

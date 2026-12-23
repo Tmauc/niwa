@@ -40,7 +40,8 @@ const baseParams = (overrides: Partial<Params> = {}): Params => ({
 
 const emptyEnv = (home: string, extra: Record<string, string | undefined> = {}) => ({
   HOME: home,
-  PATH: "",
+  // Windows names it Path: an empty PATH beside it would hide git from every test.
+  ...(Object.keys(extra).some((k) => k.toUpperCase() === "PATH") ? {} : { PATH: "" }),
   TMPDIR: join(home, "tmp"),
   XDG_CACHE_HOME: join(home, ".cache"),
   XDG_DATA_HOME: join(home, ".local", "share"),

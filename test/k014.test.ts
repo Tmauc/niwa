@@ -5,7 +5,7 @@ import { DEFAULTS, type Params, check, editorLocations, parseExtensionFolder } f
 import { findKata, loadCatalog } from "../src/catalog";
 import type { Finding } from "../src/run";
 import { NOW } from "./facts";
-import { cli, repo as makeRepo, tempDir, tree } from "./helpers";
+import { slashes, cli, repo as makeRepo, tempDir, tree } from "./helpers";
 
 const brief = (list: Finding[]) => list.map((f) => [f.rule, f.severity, f.path, f.id].filter(Boolean).join(" "));
 const isError = (res: ReturnType<typeof check>): res is { findings: Finding[]; covered: string[]; error: string } =>
@@ -68,21 +68,21 @@ describe("K014 helpers", () => {
 
   test("editorLocations maps Linux, macOS, Windows, and *-server directories", () => {
     const linux = editorLocations("/h", { XDG_CONFIG_HOME: "/xdg" }, "linux");
-    expect(linux.settingsFiles).toContain("/xdg/Code/User/settings.json");
-    expect(linux.settingsFiles).toContain("/xdg/Code - Insiders/User/settings.json");
-    expect(linux.settingsFiles).toContain("/xdg/VSCodium/User/settings.json");
-    expect(linux.settingsFiles).toContain("/xdg/Cursor/User/settings.json");
-    expect(linux.settingsFiles).toContain("/xdg/Windsurf/User/settings.json");
-    expect(linux.settingsFiles).toContain("/xdg/Antigravity/User/settings.json");
-    expect(linux.settingsFiles).toContain("/h/.antigravity-ide-server/data/Machine/settings.json");
-    expect(linux.extensionDirs).toContain("/h/.vscode-server/extensions");
-    expect(linux.extensionDirs).toContain("/h/.cursor-server/extensions");
-    expect(linux.extensionDirs).toContain("/h/.windsurf-server/extensions");
-    expect(linux.extensionDirs).toContain("/h/.antigravity-ide-server/extensions");
+    expect(linux.settingsFiles.map(slashes)).toContain("/xdg/Code/User/settings.json");
+    expect(linux.settingsFiles.map(slashes)).toContain("/xdg/Code - Insiders/User/settings.json");
+    expect(linux.settingsFiles.map(slashes)).toContain("/xdg/VSCodium/User/settings.json");
+    expect(linux.settingsFiles.map(slashes)).toContain("/xdg/Cursor/User/settings.json");
+    expect(linux.settingsFiles.map(slashes)).toContain("/xdg/Windsurf/User/settings.json");
+    expect(linux.settingsFiles.map(slashes)).toContain("/xdg/Antigravity/User/settings.json");
+    expect(linux.settingsFiles.map(slashes)).toContain("/h/.antigravity-ide-server/data/Machine/settings.json");
+    expect(linux.extensionDirs.map(slashes)).toContain("/h/.vscode-server/extensions");
+    expect(linux.extensionDirs.map(slashes)).toContain("/h/.cursor-server/extensions");
+    expect(linux.extensionDirs.map(slashes)).toContain("/h/.windsurf-server/extensions");
+    expect(linux.extensionDirs.map(slashes)).toContain("/h/.antigravity-ide-server/extensions");
 
     const mac = editorLocations("/Users/me", {}, "darwin");
-    expect(mac.settingsFiles).toContain("/Users/me/Library/Application Support/Code/User/settings.json");
-    expect(mac.settingsFiles).toContain("/Users/me/Library/Application Support/Cursor/User/settings.json");
+    expect(mac.settingsFiles.map(slashes)).toContain("/Users/me/Library/Application Support/Code/User/settings.json");
+    expect(mac.settingsFiles.map(slashes)).toContain("/Users/me/Library/Application Support/Cursor/User/settings.json");
 
     const win = editorLocations("C:\\Users\\me", { APPDATA: "C:\\Users\\me\\AppData\\Roaming" }, "win32");
     expect(win.settingsFiles.some((p) => p.includes("Code") && p.includes("User") && p.includes("settings.json") && p.includes("AppData"))).toBe(true);

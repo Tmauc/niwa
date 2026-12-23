@@ -78,6 +78,13 @@ export const NO_POWERSHELL = "Windows PowerShell not found: nothing to check on 
 /** A list as ConvertTo-Json prints it: a single element comes out alone, a failed part null. */
 export const listOf = <T>(v: unknown): T[] | null => (v === null || v === undefined ? null : Array.isArray(v) ? v : [v as T]);
 
+/** Positive per-area loss counts emitted by PowerShell scripts (`lost: { tasks: 2 }`). */
+export function lostCounts(raw: unknown): [string, number][] {
+  return Object.entries(asObject(raw))
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1]) && entry[1] > 0)
+    .map(([area, count]) => [area, Math.floor(count)]);
+}
+
 /**
  * A repository is hostile: its config and files choose programs git would run. Every git call goes
  * through here, with what could run something set to nothing:

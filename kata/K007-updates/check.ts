@@ -4,7 +4,7 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { kataParams } from "../../src/catalog";
-import { type Env, NO_POWERSHELL, type Outcome, asObject, finding, list, listOf, lstat, main, powershell, read, run } from "../../src/kit";
+import { type Env, NO_POWERSHELL, type Outcome, asObject, finding, list, listOf, lostCounts, lstat, main, powershell, read, run } from "../../src/kit";
 import { readPlist } from "../../src/plist";
 import type { Finding } from "../../src/run";
 
@@ -221,6 +221,7 @@ export interface WinStatus {
   lastInstall: string | null;
   reboot: boolean | null;
   pending: WinUpdate[] | null;
+  lost?: Record<string, number> | null;
 }
 
 /**
@@ -228,18 +229,20 @@ export interface WinStatus {
  * objects. Online = false searches what the machine already knows, without the network. Optional
  * updates (BrowseOnly) and Defender's daily definitions are left out.
  */
-export const WIN_SCRIPT = `$o = [ordered]@{ service = $null; noAutoUpdate = $null; auOptions = $null; pausedUntil = $null; pausedFeatureUntil = $null; pausedQualityUntil = $null; lastSearch = $null; lastInstall = $null; reboot = $null; pending = $null }
-function utc($d) { if ($d) { ([datetime]$d).ToString('yyyy-MM-ddTHH:mm:ss') + 'Z' } }
+export const WIN_SCRIPT = `$o = [ordered]@{ service = $null; noAutoUpdate = $null; auOptions = $null; pausedUntil = $null; pausedFeatureUntil = $null; pausedQualityUntil = $null; lastSearch = $null; lastInstall = $null; reboot = $null; pending = $null; lost = [ordered]@{} }
+function miss($k) { $o.lost[$k] = 1 + [int]$o.lost[$k] }
+function utc($d, $k) { try { if ($d) { ([datetime]$d).ToString('yyyy-MM-ddTHH:mm:ss') + 'Z' } } catch { miss $k; $null } }
 try { $o.service = [string](Get-Service wuauserv).StartType } catch {}
 try { $p = Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU'; $o.noAutoUpdate = $p.NoAutoUpdate; $o.auOptions = $p.AUOptions } catch {}
 try { $u = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings'; $o.pausedUntil = [string]$u.PauseUpdatesExpiryTime; $o.pausedFeatureUntil = [string]$u.PauseFeatureUpdatesEndTime; $o.pausedQualityUntil = [string]$u.PauseQualityUpdatesEndTime } catch {}
-try { $r = (New-Object -ComObject Microsoft.Update.AutoUpdate).Results; $o.lastSearch = utc $r.LastSearchSuccessDate; $o.lastInstall = utc $r.LastInstallationSuccessDate } catch {}
-try { $o.reboot = [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired -or (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending') } catch {}
+try { $r = (New-Object -ComObject Microsoft.Update.AutoUpdate).Results; $o.lastSearch = utc $r.LastSearchSuccessDate 'lastSearch'; $o.lastInstall = utc $r.LastInstallationSuccessDate 'lastInstall' } catch {}
+try { $o.reboot = [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired } catch {}
+try { if ($o.reboot -ne $true -and (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending')) { $o.reboot = $true } } catch {}
 try {
   $s = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
   $s.Online = $false
   $o.pending = @($s.Search('IsInstalled=0 and IsHidden=0').Updates | Where-Object { -not $_.BrowseOnly -and @($_.KBArticleIDs) -notcontains '2267602' } | ForEach-Object {
-    [ordered]@{ title = [string]$_.Title; kb = [string](@($_.KBArticleIDs)[0]); security = [bool]$_.MsrcSeverity -or [bool](@($_.Categories) | Where-Object { $_.CategoryID -eq '0fa1201d-4330-4fa8-8ae9-b877473b6441' }); since = utc $_.LastDeploymentChangeTime } })
+    try { [ordered]@{ title = [string]$_.Title; kb = [string](@($_.KBArticleIDs)[0]); security = [bool]$_.MsrcSeverity -or [bool](@($_.Categories) | Where-Object { $_.CategoryID -eq '0fa1201d-4330-4fa8-8ae9-b877473b6441' }); since = utc $_.LastDeploymentChangeTime 'pending-dates' } } catch { miss 'pending' } })
 } catch {}
 $o | ConvertTo-Json -Depth 4 -Compress`;
 
@@ -263,6 +266,8 @@ export function windowsFindings(status: WinStatus, params: Params, now: Date): F
   }
   const unread = [...(status.pending === null ? ["pending updates"] : []), ...(status.reboot === null ? ["reboot"] : []), ...(status.service === null ? ["service"] : [])];
   if (unread.length > 0) out.push(finding("UNREAD", "low", `not reported by Windows to this account: ${unread.join(", ")}. Check Settings > Windows Update.`, undefined, unread.join(", ")));
+  for (const [area, count] of lostCounts(status.lost))
+    out.push(finding("UNREAD", "low", `not fully reported by Windows: ${area} (${count} item(s) could not be read). Check Settings > Windows Update.`, undefined, `lost:${area}`));
   if (status.reboot) out.push(reboot("an installed update waits for it"));
   const fix = "Settings > Windows Update > Check for updates.";
   return [...out, ...stale("check", date(status.lastSearch), params, now, fix), ...stale("update", date(status.lastInstall), params, now, fix)];

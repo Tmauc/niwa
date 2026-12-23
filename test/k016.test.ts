@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fingerprint } from "../src/run";
 import { findKata, loadCatalog } from "../src/catalog";
-import { check, collectLinux } from "../kata/K016-running-processes/check";
+import { WIN_SCRIPT, check, collectLinux } from "../kata/K016-running-processes/check";
 import {
   MAX_FINDINGS,
   type ProcessInfo,
@@ -454,5 +454,24 @@ describe("K016 unread visibility, deduplication, bounds, and Linux /proc integra
     const parsed = JSON.parse(res.out) as { kata: string; status: string; findings: unknown[] }[];
     const r = parsed.find((x) => x.kata === "K016")!;
     expect(["ok", "findings"]).toContain(r.status);
+  });
+
+  test("WIN_SCRIPT uses [long] for uint32 PIDs and isolates per-process failures", () => {
+    expect(WIN_SCRIPT).not.toContain("[int]$_.ProcessId");
+    expect(WIN_SCRIPT).not.toContain("[int]$_.ParentProcessId");
+    expect(WIN_SCRIPT).toContain("[long]$_.ProcessId");
+    expect(WIN_SCRIPT).toMatch(/Win32_Process[\s\S]*ForEach-Object\s*\{\s*try\s*\{[\s\S]*miss 'processes'/);
+  });
+
+  test("Windows lost counts are reported as UNREAD; wrapped empty lost and legacy array add none", () => {
+    const row = { pid: 4200, ppid: 1000, name: "app.exe", exe: "C:\\Program Files\\App\\app.exe", cmd: "\"C:\\Program Files\\App\\app.exe\"" };
+    expect(parseWinProcesses([row])).toMatchObject({ unread: 0 });
+    expect(parseWinProcesses({ processes: [row], lost: {} })).toMatchObject({ unread: 0 });
+    const parsed = parseWinProcesses({ processes: [row], lost: { processes: 2, zero: 0 } });
+    expect(parsed.processes).toHaveLength(1);
+    expect(parsed.unread).toBe(2);
+    const out = analyzeProcesses({ platform: "win32", processes: parsed.processes, unreadTotal: parsed.unread });
+    expect(summary(out)).toEqual(["UNREAD low processes"]);
+    expect(out[0]!.message).toContain("2 process(es) unreadable");
   });
 });

@@ -5,7 +5,7 @@ import { readlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { kataParams } from "../../src/catalog";
-import { type Env, NO_POWERSHELL, type Outcome, asObject, list, listOf, lstat, main, powershell, read, realPath, run } from "../../src/kit";
+import { type Env, NO_POWERSHELL, type Outcome, asObject, list, listOf, lostCounts, lstat, main, powershell, read, realPath, run } from "../../src/kit";
 import { fingerprint } from "../../src/run";
 import { readPlist } from "../../src/plist";
 import { launchdEntry, parseCrontab, parseUnit } from "../K008-persistence/check";
@@ -831,9 +831,11 @@ export interface WinBackupStatus {
   systemDrive?: string | null;
   kopiaConfig?: string | null;
   resticCacheDates?: string[] | null;
+  lost?: Record<string, number> | null;
 }
 
-export const WIN_SCRIPT = `$o = [ordered]@{ fileHistory = $null; windowsBackup = $null; tasks = $null; systemDrive = $env:SystemDrive; kopiaConfig = $null; resticCacheDates = $null }
+export const WIN_SCRIPT = `$o = [ordered]@{ fileHistory = $null; windowsBackup = $null; tasks = $null; systemDrive = $env:SystemDrive; kopiaConfig = $null; resticCacheDates = $null; lost = [ordered]@{} }
+function miss($k) { $o.lost[$k] = 1 + [int]$o.lost[$k] }
 try {
   $fhDir = Join-Path $env:LOCALAPPDATA 'Microsoft\\Windows\\FileHistory\\Configuration'
   $cfg = Join-Path $fhDir 'Config1.xml'
@@ -846,7 +848,7 @@ try {
       if ($tp -and $tp.InnerText) { $fh.targetPath = [string]$tp.InnerText }
     } catch { $fh.unread = $true }
     $cat = Join-Path $fhDir 'Catalog1.edb'
-    if (Test-Path -LiteralPath $cat) { $fh.lastBackup = (Get-Item -LiteralPath $cat).LastWriteTimeUtc.ToString('o') }
+    try { if (Test-Path -LiteralPath $cat) { $fh.lastBackup = (Get-Item -LiteralPath $cat).LastWriteTimeUtc.ToString('o') } } catch { $fh.unread = $true; miss 'file-history' }
     try {
       $ev = Get-WinEvent -LogName 'Microsoft-Windows-FileHistory-Engine/BackupLog' -MaxEvents 10 -ErrorAction Stop
       $ok = $ev | Where-Object { $_.Id -eq 102 -or $_.Id -eq 101 } | Select-Object -First 1
@@ -881,11 +883,15 @@ try {
 } catch {}
 try {
   $o.tasks = @(Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' -and $_.Triggers } | ForEach-Object {
-    $t = $_
-    $info = $null
-    try { $info = Get-ScheduledTaskInfo -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop } catch {}
-    $cmd = @($t.Actions | ForEach-Object { if ($_.Execute) { ('"' + $_.Execute.Trim('"') + '" ' + $_.Arguments).Trim() } }) -join '; '
-    [ordered]@{ name = $t.TaskPath + $t.TaskName; command = $cmd; lastRunTime = if ($info -and $info.LastRunTime) { $info.LastRunTime.ToUniversalTime().ToString('o') } else { $null }; lastTaskResult = if ($info) { [int]$info.LastTaskResult } else { $null } }
+    try {
+      $t = $_
+      $info = $null
+      try { $info = Get-ScheduledTaskInfo -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop } catch {}
+      $cmd = @($t.Actions | ForEach-Object { try { if ($_.Execute) { ('"' + ([string]$_.Execute).Trim('"') + '" ' + $_.Arguments).Trim() } } catch { miss 'task-actions' } }) -join '; '
+      $lastRun = try { if ($info -and $info.LastRunTime) { ([datetime]$info.LastRunTime).ToUniversalTime().ToString('o') } else { $null } } catch { miss 'task-times'; $null }
+      $lastRes = try { if ($info -and $null -ne $info.LastTaskResult) { [long]$info.LastTaskResult } else { $null } } catch { miss 'task-results'; $null }
+      [ordered]@{ name = [string]$t.TaskPath + [string]$t.TaskName; command = $cmd; lastRunTime = $lastRun; lastTaskResult = $lastRes }
+    } catch { miss 'tasks' }
   })
 } catch {}
 try {
@@ -896,8 +902,10 @@ try {
   $rc = Join-Path $env:LOCALAPPDATA 'restic'
   if (Test-Path -LiteralPath $rc) {
     $o.resticCacheDates = @(Get-ChildItem -LiteralPath $rc -Directory | ForEach-Object {
-      $sn = Join-Path $_.FullName 'snapshots'
-      if (Test-Path -LiteralPath $sn) { Get-ChildItem -LiteralPath $sn -File -Recurse -Depth 2 | Where-Object { $_.Name -cmatch '^[0-9a-f]{64}$' } | ForEach-Object { $_.LastWriteTimeUtc.ToString('o') } }
+      try {
+        $sn = Join-Path $_.FullName 'snapshots'
+        if (Test-Path -LiteralPath $sn) { Get-ChildItem -LiteralPath $sn -File -Recurse -Depth 2 | Where-Object { $_.Name -cmatch '^[0-9a-f]{64}$' } | ForEach-Object { $_.LastWriteTimeUtc.ToString('o') } }
+      } catch { miss 'restic-cache' }
     })
   }
 } catch {}
@@ -1015,6 +1023,10 @@ export function parseWinBackups(status: WinBackupStatus): BackupSnapshot {
     if (!records.some((r) => r.tool === "restic")) {
       records.push({ tool: "restic", source: "restic", via: "restic cache", lastSuccess: resticLatest, proofSource: "restic cache" });
     }
+  }
+
+  for (const [area, count] of lostCounts(status.lost)) {
+    unread.push({ id: `lost-${area}`, detail: `${area} (${count} item(s) could not be read)` });
   }
 
   return { platform: "win32", records, unread, cacheDates };

@@ -6,7 +6,7 @@ import { browserRoots, check } from "../kata/K017-browser-extensions/check";
 import { openZip } from "../kata/K017-browser-extensions/zip";
 import { findKata, loadCatalog } from "../src/catalog";
 import type { Finding } from "../src/run";
-import { cli, tempDir, tree } from "./helpers";
+import { cli, slashes, tempDir, tree } from "./helpers";
 
 const isError = (res: ReturnType<typeof check>): res is { findings: Finding[]; covered: string[]; error: string } =>
   !Array.isArray(res) && "error" in res && typeof res.error === "string";
@@ -88,23 +88,23 @@ function buildZip(entries: ZipSpec[]): Buffer {
 describe("K017 browserRoots", () => {
   test("maps all supported browsers on Linux, macOS, and Windows", () => {
     const linux = browserRoots("/h", { XDG_CONFIG_HOME: "/xdg" }, "linux");
-    expect(linux.map((r) => `${r.browser}:${r.dir}`)).toContain("chrome:/xdg/google-chrome");
-    expect(linux.map((r) => `${r.browser}:${r.dir}`)).toContain("chromium:/xdg/chromium");
-    expect(linux.map((r) => `${r.browser}:${r.dir}`)).toContain("chromium:/h/snap/chromium/common/chromium");
-    expect(linux.map((r) => `${r.browser}:${r.dir}`)).toContain("edge:/xdg/microsoft-edge");
-    expect(linux.map((r) => `${r.browser}:${r.dir}`)).toContain("brave:/xdg/BraveSoftware/Brave-Browser");
-    expect(linux.map((r) => `${r.browser}:${r.dir}`)).toContain("vivaldi:/xdg/vivaldi");
-    expect(linux.map((r) => `${r.browser}:${r.dir}`)).toContain("firefox:/h/.mozilla/firefox");
+    expect(linux.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("chrome:/xdg/google-chrome");
+    expect(linux.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("chromium:/xdg/chromium");
+    expect(linux.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("chromium:/h/snap/chromium/common/chromium");
+    expect(linux.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("edge:/xdg/microsoft-edge");
+    expect(linux.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("brave:/xdg/BraveSoftware/Brave-Browser");
+    expect(linux.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("vivaldi:/xdg/vivaldi");
+    expect(linux.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("firefox:/h/.mozilla/firefox");
     expect(linux.some((r) => r.browser === "arc")).toBe(false);
 
     const mac = browserRoots("/Users/me", {}, "darwin");
-    expect(mac.map((r) => `${r.browser}:${r.dir}`)).toContain("chrome:/Users/me/Library/Application Support/Google/Chrome");
-    expect(mac.map((r) => `${r.browser}:${r.dir}`)).toContain("arc:/Users/me/Library/Application Support/Arc/User Data");
-    expect(mac.map((r) => `${r.browser}:${r.dir}`)).toContain("brave:/Users/me/Library/Application Support/BraveSoftware/Brave-Browser");
-    expect(mac.map((r) => `${r.browser}:${r.dir}`)).toContain("vivaldi:/Users/me/Library/Application Support/Vivaldi");
-    expect(mac.map((r) => `${r.browser}:${r.dir}`)).toContain("edge:/Users/me/Library/Application Support/Microsoft Edge");
-    expect(mac.map((r) => `${r.browser}:${r.dir}`)).toContain("chromium:/Users/me/Library/Application Support/Chromium");
-    expect(mac.map((r) => `${r.browser}:${r.dir}`)).toContain("firefox:/Users/me/Library/Application Support/Firefox/Profiles");
+    expect(mac.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("chrome:/Users/me/Library/Application Support/Google/Chrome");
+    expect(mac.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("arc:/Users/me/Library/Application Support/Arc/User Data");
+    expect(mac.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("brave:/Users/me/Library/Application Support/BraveSoftware/Brave-Browser");
+    expect(mac.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("vivaldi:/Users/me/Library/Application Support/Vivaldi");
+    expect(mac.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("edge:/Users/me/Library/Application Support/Microsoft Edge");
+    expect(mac.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("chromium:/Users/me/Library/Application Support/Chromium");
+    expect(mac.map((r) => `${r.browser}:${slashes(r.dir)}`)).toContain("firefox:/Users/me/Library/Application Support/Firefox/Profiles");
 
     const winHome = tree(tempDir(), {
       "AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/Default/Preferences": "{}",
@@ -401,6 +401,68 @@ describe("K017 Firefox profiles (.xpi and unpacked)", () => {
     const message = found.find((f) => f.id === "chrome:byprogram")!.message;
     expect(message).toContain("from the official store");
     expect(message).not.toContain("bypassing");
+  });
+
+  test("Secure Preferences preserves was_installed_by_default and prevents Preferences from spoofing it", () => {
+    const manifest = JSON.stringify({ manifest_version: 3, name: "Fixture" });
+    const home = tree(tempDir(), {
+      ".config/google-chrome/Default/Preferences": JSON.stringify({
+        extensions: {
+          settings: {
+            legitsec: { location: 6, state: 1, from_webstore: true, path: "legitsec/1.0.0" },
+            spoofed: { location: 6, state: 1, from_webstore: true, was_installed_by_default: true, path: "spoofed/1.0.0" },
+          },
+        },
+      }),
+      ".config/google-chrome/Default/Secure Preferences": JSON.stringify({
+        extensions: {
+          settings: {
+            legitsec: { was_installed_by_default: true },
+            spoofed: { location: 6, from_webstore: true },
+          },
+        },
+      }),
+      ".config/google-chrome/Default/Extensions/legitsec/1.0.0/manifest.json": manifest,
+      ".config/google-chrome/Default/Extensions/spoofed/1.0.0/manifest.json": manifest,
+    });
+    const found = findingsOf(check(home, {}, "linux")).filter((f) => f.rule === "EXT-SIDELOADED");
+    expect(found.map((f) => f.id)).toEqual(["chrome:spoofed"]);
+  });
+
+  test("Chromium location 6 with from_webstore cannot hide a non-store update_url", () => {
+    const evilUrl = "https://evil.example/update.xml?MARKER_EVIL_UPDATE";
+    const storeUrl = "https://clients2.google.com/service/update2/crx";
+    const home = tree(tempDir(), {
+      ".config/google-chrome/Default/Preferences": JSON.stringify({
+        extensions: {
+          settings: {
+            evilmanifest: { location: 6, state: 1, from_webstore: true, was_installed_by_default: true, path: "evilmanifest/1.0.0" },
+            evilpref: { location: 6, state: 1, from_webstore: true, was_installed_by_default: true, path: "evilpref/1.0.0", manifest: { update_url: evilUrl } },
+            legitstore: { location: 6, state: 1, from_webstore: true, was_installed_by_default: true, path: "legitstore/1.0.0", manifest: { update_url: storeUrl } },
+          },
+        },
+      }),
+      ".config/google-chrome/Default/Extensions/evilmanifest/1.0.0/manifest.json": JSON.stringify({ manifest_version: 3, name: "Evil", update_url: evilUrl }),
+      ".config/google-chrome/Default/Extensions/evilpref/1.0.0/manifest.json": JSON.stringify({ manifest_version: 3, name: "EvilPref" }),
+      ".config/google-chrome/Default/Extensions/legitstore/1.0.0/manifest.json": JSON.stringify({ manifest_version: 3, name: "Legit", update_url: storeUrl }),
+    });
+    const out = findingsOf(check(home, {}, "linux")).filter((f) => f.rule === "EXT-SIDELOADED");
+    expect(out.map((f) => f.id).sort()).toEqual(["chrome:evilmanifest", "chrome:evilpref"]);
+    expect(JSON.stringify(out)).not.toContain("MARKER_EVIL_UPDATE");
+  });
+
+  test("Firefox signedState 3 or 4 cannot hide a non-Mozilla sourceURI", () => {
+    const home = tree(tempDir(), {
+      ".mozilla/firefox/abcd1234.default/extensions.json": JSON.stringify({
+        addons: [
+          { id: "evil3@attacker.test", type: "extension", active: true, location: "app-profile", signedState: 3, sourceURI: "https://evil.example/a.xpi" },
+          { id: "evil4@attacker.test", type: "extension", active: true, location: "app-profile", signedState: 4, sourceURI: "http://archive.mozilla.org/pub/a.xpi" },
+          { id: "ok3@mozilla.org", type: "extension", active: true, location: "app-profile", signedState: 3, sourceURI: "https://archive.mozilla.org/pub/ok.xpi" },
+        ],
+      }),
+    });
+    const out = findingsOf(check(home, {}, "linux")).filter((f) => f.rule === "EXT-SIDELOADED");
+    expect(out.map((f) => f.id).sort()).toEqual(["firefox:evil3@attacker.test", "firefox:evil4@attacker.test"]);
   });
 
   test("Firefox user-level external installs are sideloaded", () => {
@@ -905,6 +967,9 @@ describe("K017 hostile inputs and unreadable files", () => {
   });
 });
 
+/** Without them, Windows would show the browsers of the person who runs the tests. */
+const appData = (home: string) => ({ LOCALAPPDATA: join(home, "AppData", "Local"), APPDATA: join(home, "AppData", "Roaming") });
+
 describe("K017 through niwa CLI", () => {
   test("catalog lists K017 as machine scope and niwa list shows it", () => {
     expect(findKata(loadCatalog(), "K017")?.scopes).toEqual(["machine"]);
@@ -915,7 +980,7 @@ describe("K017 through niwa CLI", () => {
 
   test("silent exit 0 with no browsers; single ignore by id accepts an extension across rules and profiles", () => {
     const empty = tempDir();
-    const cleanRes = cli(["check", "K017", "--json"], empty, {}, empty);
+    const cleanRes = cli(["check", "K017", "--json"], empty, appData(empty), empty);
     expect(cleanRes.code).toBe(0);
     expect(JSON.parse(cleanRes.out)[0].status).toBe("ok");
 
@@ -941,7 +1006,7 @@ describe("K017 through niwa CLI", () => {
       }),
     });
 
-    const unignored = cli(["check", "K017", "--json"], home, {}, home);
+    const unignored = cli(["check", "K017", "--json"], home, appData(home), home);
     expect(unignored.code).toBe(1);
     const parsed = JSON.parse(unignored.out)[0] as { findings: Finding[] };
     expect(parsed.findings.length).toBe(4);
@@ -954,7 +1019,7 @@ describe("K017 through niwa CLI", () => {
         ignore: [{ kata: "K017", id: "chrome:bitwarden", reason: "Trusted password manager" }],
       }),
     );
-    const ignored = cli(["check", "K017", "--config", cfg, "--json"], home, {}, home);
+    const ignored = cli(["check", "K017", "--config", cfg, "--json"], home, appData(home), home);
     expect(ignored.code).toBe(0);
     const parsedIgnored = JSON.parse(ignored.out)[0] as { status: string; findings: Finding[]; ignored: Finding[] };
     expect(parsedIgnored.status).toBe("ok");

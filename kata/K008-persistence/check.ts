@@ -7,7 +7,7 @@ import { createHash, scryptSync } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { kataParams } from "../../src/catalog";
-import { type Env, NO_POWERSHELL, type Outcome, asObject, finding, list, listOf, lstat, main, powershell, read, realPath, rel, run, within } from "../../src/kit";
+import { type Env, NO_POWERSHELL, type Outcome, asObject, finding, list, listOf, lostCounts, lstat, main, powershell, read, realPath, rel, run, within } from "../../src/kit";
 import { readPlist } from "../../src/plist";
 import { clean } from "../../src/redact";
 import type { Finding } from "../../src/run";
@@ -489,27 +489,29 @@ export interface WinStatus {
   startup: { path: string; command: string }[] | null;
   tasks: { path: string; user: string; command: string }[] | null;
   profiles: { path: string; text: string }[] | null;
+  lost?: Record<string, number> | null;
 }
 
 /** Read-only: registry values (Run, RunOnce, Policies Run, UserInitMprLogonScript, Command Processor AutoRun), shortcuts opened without being saved, enabled scheduled tasks this account may see, PowerShell profiles. */
-export const WIN_SCRIPT = `$o = [ordered]@{ run = $null; startup = $null; tasks = $null; profiles = $null }
+export const WIN_SCRIPT = `$o = [ordered]@{ run = $null; startup = $null; tasks = $null; profiles = $null; lost = [ordered]@{} }
+function miss($k) { $o.lost[$k] = 1 + [int]$o.lost[$k] }
 try {
   $items = @(foreach ($k in 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion', 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion', 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion') {
-    foreach ($n in 'Run', 'RunOnce') { $i = Get-Item "$k\\$n" -ErrorAction SilentlyContinue; if ($i) { foreach ($v in $i.GetValueNames()) { if ($v) { [ordered]@{ key = "$k\\$n"; name = $v; command = [string]$i.GetValue($v, '', 'DoNotExpandEnvironmentNames') } } } } }
+    foreach ($n in 'Run', 'RunOnce') { try { $i = Get-Item "$k\\$n" -ErrorAction SilentlyContinue; if ($i) { foreach ($v in $i.GetValueNames()) { if ($v) { try { [ordered]@{ key = "$k\\$n"; name = $v; command = [string]$i.GetValue($v, '', 'DoNotExpandEnvironmentNames') } } catch { miss 'run'; [ordered]@{ key = "$k\\$n"; name = $v; command = '' } } } } } } catch { miss 'run' } }
   })
   foreach ($k in 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run', 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run') {
-    $i = Get-Item $k -ErrorAction SilentlyContinue; if ($i) { foreach ($v in $i.GetValueNames()) { if ($v) { $items += [ordered]@{ key = $k; name = $v; command = [string]$i.GetValue($v, '', 'DoNotExpandEnvironmentNames') } } } }
+    try { $i = Get-Item $k -ErrorAction SilentlyContinue; if ($i) { foreach ($v in $i.GetValueNames()) { if ($v) { try { $items += [ordered]@{ key = $k; name = $v; command = [string]$i.GetValue($v, '', 'DoNotExpandEnvironmentNames') } } catch { miss 'run'; $items += [ordered]@{ key = $k; name = $v; command = '' } } } } } } catch { miss 'run' }
   }
   foreach ($pair in @(@('HKCU:\\Environment', 'UserInitMprLogonScript'), @('HKCU:\\Software\\Microsoft\\Command Processor', 'AutoRun'), @('HKLM:\\SOFTWARE\\Microsoft\\Command Processor', 'AutoRun'))) {
-    $i = Get-Item $pair[0] -ErrorAction SilentlyContinue; if ($i) { $val = [string]$i.GetValue($pair[1], '', 'DoNotExpandEnvironmentNames'); if ($val) { $items += [ordered]@{ key = $pair[0]; name = $pair[1]; command = $val } } }
+    try { $i = Get-Item $pair[0] -ErrorAction SilentlyContinue; if ($i) { $val = [string]$i.GetValue($pair[1], '', 'DoNotExpandEnvironmentNames'); if ($val) { $items += [ordered]@{ key = $pair[0]; name = $pair[1]; command = $val } } } } catch { miss 'run' }
   }
   $o.run = $items
 } catch {}
-try { $w = New-Object -ComObject WScript.Shell; $o.startup = @(foreach ($d in [Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup')) { if ($d -and (Test-Path -LiteralPath $d)) { Get-ChildItem -LiteralPath $d -File -Force | Where-Object { $_.Name -ne 'desktop.ini' } | ForEach-Object { $c = $_.FullName; if ($_.Extension -eq '.lnk') { $l = $w.CreateShortcut($_.FullName); $c = ('"' + $l.TargetPath + '" ' + $l.Arguments).Trim() }; [ordered]@{ path = $_.FullName; command = $c } } } }) } catch {}
-try { $o.tasks = @(Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' -and $_.Triggers } | ForEach-Object { $t = $_; $c = @($t.Actions | ForEach-Object { if ($_.Execute) { ($_.Execute + ' ' + $_.Arguments).Trim() } elseif ($_.ClassId) { 'COM ' + $_.ClassId } }) -join '; '; [ordered]@{ path = $t.TaskPath + $t.TaskName; user = [string]$t.Principal.UserId; command = $c } }) } catch {}
+try { $w = New-Object -ComObject WScript.Shell; $o.startup = @(foreach ($d in [Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup')) { try { if ($d -and (Test-Path -LiteralPath $d)) { Get-ChildItem -LiteralPath $d -File -Force | Where-Object { $_.Name -ne 'desktop.ini' } | ForEach-Object { try { $c = $_.FullName; if ($_.Extension -eq '.lnk') { try { $l = $w.CreateShortcut($_.FullName); $c = ('"' + $l.TargetPath + '" ' + $l.Arguments).Trim() } catch { miss 'startup' } }; [ordered]@{ path = $_.FullName; command = $c } } catch { miss 'startup' } } } } catch { miss 'startup' } }) } catch {}
+try { $o.tasks = @(Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' -and $_.Triggers } | ForEach-Object { try { $t = $_; $c = @($t.Actions | ForEach-Object { try { if ($_.Execute) { ($_.Execute + ' ' + $_.Arguments).Trim() } elseif ($_.ClassId) { 'COM ' + $_.ClassId } } catch { miss 'task-actions' } }) -join '; '; [ordered]@{ path = [string]$t.TaskPath + [string]$t.TaskName; user = [string]$t.Principal.UserId; command = $c } } catch { miss 'tasks' } }) } catch {}
 try {
   $paths = @($PROFILE.AllUsersAllHosts, $PROFILE.AllUsersCurrentHost, $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost, ([Environment]::GetFolderPath('MyDocuments') + '\\PowerShell\\Microsoft.PowerShell_profile.ps1'), ([Environment]::GetFolderPath('MyDocuments') + '\\PowerShell\\profile.ps1')) | Where-Object { $_ } | Select-Object -Unique
-  $o.profiles = @(foreach ($p in $paths) { if (Test-Path -LiteralPath $p -PathType Leaf) { try { [ordered]@{ path = $p; text = [IO.File]::ReadAllText($p) } } catch {} } })
+  $o.profiles = @(foreach ($p in $paths) { try { if (Test-Path -LiteralPath $p -PathType Leaf) { [ordered]@{ path = $p; text = [IO.File]::ReadAllText($p) } } } catch { miss 'profiles' } })
 } catch {}
 $o | ConvertTo-Json -Depth 4 -Compress`;
 
@@ -528,6 +530,7 @@ export function windowsFindings(status: WinStatus, ctx: Context): Finding[] {
     ...entryFindings(entries, ctx),
     ...(listOf<NonNullable<WinStatus["profiles"]>[number]>(status.profiles) ?? []).flatMap((p) => profileFindings(p.text, p.path)),
     ...(unread.length > 0 ? [finding("UNREAD", "low", `not reported by Windows to this account: ${unread.join(", ")}. Look at Task Manager > Startup apps and Task Scheduler.`, undefined, unread.join(", "))] : []),
+    ...lostCounts(status.lost).map(([area, count]) => finding("UNREAD", "low", `not fully reported by Windows: ${area} (${count} item(s) could not be read). Look at Task Manager > Startup apps and Task Scheduler.`, undefined, `lost:${area}`)),
   ];
 }
 
