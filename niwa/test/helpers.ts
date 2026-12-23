@@ -1,13 +1,13 @@
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
+import { tempDir as makeTempDir } from "../../test/temp";
 
 export const WINDOWS = process.platform === "win32";
 
 /** On Windows, the real path: the temporary folder of a CI runner comes under its 8.3 name (RUNNER~1), which no result holds. */
 export const tempDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), "niwa-test-"));
+  const dir = makeTempDir("niwa-test-");
   return WINDOWS ? realpathSync.native(dir) : dir;
 };
 

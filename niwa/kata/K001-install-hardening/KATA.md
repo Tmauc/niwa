@@ -27,6 +27,8 @@ Example: `"kata": { "K001": { "minReleaseAgeDays": 3, "checks": ["js", "docker",
 
 The pinned Node (`JS-NODE`) does not apply to a Bun repository. The Python, Docker, CI and Dependabot rules are shared.
 
+**Lockfiles written behind a local proxy.** `BUN-LOCK`, `JS-LOCK` and `PY-LOCK` also report any lockfile that holds an address of the machine itself (`localhost`, `127.0.0.1`, `[::1]`): a registry proxy such as mon left it there, and the install fails everywhere else.
+
 **Severities:**
 
 | Severity | Rules | Why |

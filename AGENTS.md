@@ -18,7 +18,7 @@ They stay separate programs: niwa never opens a connection, and no tool imports 
 - The tests of `teire` run the real `niwa` and refuse one with uncommitted changes: commit `niwa/` first.
 - **Always invoke a CLI through its launcher** (`./niwa/niwa`, `.cmd` / `.ps1` on Windows), never `bun src/index.ts` from another repository — the launcher isolates Bun's config (`bunfig.toml`, `tsconfig.json`, `--no-env-file`).
 - Keep `.bun-version` aligned with `package.json`, and each `<tool>/bunfig.toml` equal to the one of the root (`test/together.test.ts` checks both).
-- `niwa` dogfoods itself (`niwa/test/k001.test.ts` checks the repo against `K001`): never break `K001`, `K002`, `K003`, or `K012` compliance on this repository.
+- `niwa` follows its own rules: CI runs every repository kata on this repository (`K001`, `K002`, `K003`, `K004`, `K012`, `K014`), and one finding fails it. Before a pull request: `./niwa/niwa check K001 K002 K003 K004 K012 K014 --repo .`. A version chosen here (Bun, a package, an action) is at least 7 days old, like anywhere else.
 
 ## TanStack Source (Forge & CI)
 

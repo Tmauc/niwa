@@ -418,7 +418,7 @@ export default defineWorkflow('ci', {
             }
 
             // 2. Dogfood host-independent kata on this repository (K001, K003 with real gitleaks, K011, K012) + save history.
-            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa check K001 K003 K011 K012 --repo . --verbose --save`
+            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa check K001 K002 K003 K004 K011 K012 K014 --repo . --verbose --save`
 
             // 3. Verify diff & report pipeline on saved run.
             await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa diff`
@@ -435,7 +435,7 @@ export default defineWorkflow('ci', {
             }
 
             // 4. Second run + diff idempotence check (0 new, 0 resolved, 0 status/config changes).
-            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa check K001 K003 K011 K012 --repo . --save`
+            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa check K001 K002 K003 K004 K011 K012 K014 --repo . --save`
             const { stdout: diff2Json } = await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa diff --json`
             const diff2 = JSON.parse(diff2Json) as {
               incomplete: boolean

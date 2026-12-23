@@ -1,13 +1,13 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { tempDir as makeTempDir } from "../../test/temp";
 import { main } from "../src/cli";
 import type { Outside } from "../src/collect";
 import { parseLockfile } from "../src/lockfiles";
 import type { GithubGet } from "../src/sources";
 import type { Facts } from "../src/types";
 
-export const tempDir = () => mkdtempSync(join(tmpdir(), "ido-test-"));
+export const tempDir = () => makeTempDir("ido-test-");
 
 export function tree(root: string, files: Record<string, string>): string {
   for (const [path, content] of Object.entries(files)) {
