@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { resolve } from "node:path";
-import { loadOptionalConfig, resolveTool } from "./config";
+import { envValue, loadOptionalConfig, resolveLauncher, resolveTool } from "./config";
 import { verify, type Options } from "./verify";
 import { bump, defaultBumpReceipt, isSafePackageName, SEVERITIES, type Severity } from "./bump";
 import { daily } from "./daily";
@@ -61,7 +61,7 @@ function lotArgs(argv: string[], cwd: string) {
   return { command: positionals[0], item, need, commands: values.run ?? [] };
 }
 
-export function parse(argv: string[], cwd = process.env.TEIRE_CWD || process.cwd(), env = process.env): Options | null {
+export function parse(argv: string[], cwd = envValue(process.env, "TEIRE_CWD") || process.cwd(), env = process.env): Options | null {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, strict: true, options: {
     worktree: { type: "string" }, base: { type: "string" }, keys: { type: "string" }, out: { type: "string" },
     origin: { type: "string" }, niwa: { type: "string" }, "niwa-sha": { type: "string" }, config: { type: "string" },
@@ -78,7 +78,7 @@ export function parse(argv: string[], cwd = process.env.TEIRE_CWD || process.cwd
   if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 3600) throw new Error("--timeout must be between 0 and 3600 seconds");
   if (values.run?.some(command => !command.trim())) throw new Error("--run cannot be empty");
   if (values.allow?.some(flag => !flag.trim())) throw new Error("--allow cannot be empty");
-  const niwa = values.niwa ? resolve(cwd, values.niwa) : resolveTool("niwa", loadOptionalConfig(env).config?.niwa, env);
+  const niwa = values.niwa ? resolveLauncher(resolve(cwd, values.niwa)) : resolveTool("niwa", loadOptionalConfig(env).config?.niwa, env);
   return {
     worktree: resolve(cwd, values.worktree!), base: values.base!, keysFile: resolve(cwd, values.keys!), out: resolve(cwd, values.out!),
     origin: values.origin ? resolve(cwd, values.origin) : undefined,
@@ -135,7 +135,7 @@ if (import.meta.main) {
       if (!(seconds > 0 && seconds <= 3600)) throw new Error("--timeout must be between 0 and 3600 seconds");
       if (!Number.isFinite(minAgeDays) || minAgeDays < 0 || minAgeDays > 365) throw new Error("--min-age-days must be between 0 and 365");
       if (!SEVERITIES.includes(values["min-severity"] as Severity)) throw new Error("--min-severity must be critical, high, medium, or low");
-      const repoLabel = values.repo ?? values.origin!.split("/").filter(Boolean).pop() ?? "repo";
+      const repoLabel = values.repo ?? values.origin!.split(/[\\/]/).filter(Boolean).pop() ?? "repo";
       const out = values.out ? resolve(cwd, values.out) : defaultBumpReceipt(process.env, repoLabel);
       const r = await bump({
         origin: values.origin ? resolve(cwd, values.origin) : undefined,

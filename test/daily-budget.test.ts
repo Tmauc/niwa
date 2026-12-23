@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join } from "node:path";
 import { daily, summarize, type Daily } from "../src/daily";
-import type { Env } from "../src/process";
+import { nullDevice, type Env } from "../src/process";
 import type { PrReceipt } from "../src/pr";
-import { HAS_NIWA, TEST_OWNER, writeTeireConfig } from "./config-fixture";
+import { HAS_NIWA, TEST_OWNER, writeFakeTool, writeTeireConfig } from "./config-fixture";
 
 const SHA = "a".repeat(40);
 const folders: string[] = [];
@@ -40,26 +40,25 @@ test.skipIf(!HAS_NIWA)("dependabot stops calling gh api once prBudgetMs is excee
   for (const d of [repo, bin, state, join(root, "home"), join(root, "tmp")]) mkdirSync(d, { recursive: true });
   const prs = Array.from({ length: 5 }, (_, i) => ({ number: i + 1, title: `Bump ${i}`, url: `https://github.com/${TEST_OWNER}/demo/pull/${i + 1}`, repository: { name: "demo" } }));
   writeFileSync(join(root, "prs.json"), JSON.stringify(prs));
-  const gh = join(bin, "gh");
-  writeFileSync(gh, `#!/bin/sh
-echo "$@" >> ${root}/gh.log
-case "$*" in
-  search*) cat ${root}/prs.json;;
-  *) exit 1;;
-esac
+  writeFakeTool(bin, "gh", `
+import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const joined = args.join(" ");
+appendFileSync(${JSON.stringify(join(root, "gh.log"))}, joined + "\\n");
+if (joined.startsWith("search")) process.stdout.write(readFileSync(${JSON.stringify(join(root, "prs.json"))}, "utf8"));
+else process.exit(1);
 `);
-  chmodSync(gh, 0o755);
-  const ido = join(bin, "ido"); writeFileSync(ido, "#!/bin/sh\nexit 0\n"); chmodSync(ido, 0o755);
-  const env: Env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(root, "home"), TMPDIR: join(root, "tmp"), LANG: "C", XDG_STATE_HOME: state, NIWA_CONFIG: join(root, "niwa.json"), TEIRE_CONFIG: writeTeireConfig(root, { ido }) };
-  const off = Object.fromEntries(["K002", "K003", "K004", "K005", "K006", "K007", "K008", "K011", "K012", "K013"].map(k => [k, { enabled: false }]));
+  const ido = writeFakeTool(bin, "ido", "process.exit(0);\n");
+  const env: Env = { PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: join(root, "home"), TMPDIR: join(root, "tmp"), LANG: "C", XDG_STATE_HOME: state, NIWA_CONFIG: join(root, "niwa.json"), TEIRE_CONFIG: writeTeireConfig(root, { ido }) };
+  const off = Object.fromEntries(["K002", "K003", "K004", "K005", "K006", "K007", "K008", "K011", "K012", "K013", "K014", "K015", "K016", "K017", "K018", "K019"].map(k => [k, { enabled: false }]));
   writeFileSync(join(root, "niwa.json"), JSON.stringify({ roots: [join(root, "code")], kata: off }));
-  const git = (...a: string[]) => { const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@localhost", ...a], { cwd: repo, encoding: "utf8" }); if (r.status) throw new Error(r.stderr); };
+  const git = (...a: string[]) => { const r = spawnSync("git", ["-c", `core.hooksPath=${nullDevice()}`, "-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@localhost", ...a], { cwd: repo, encoding: "utf8" }); if (r.status) throw new Error(r.stderr); };
   git("init", "-q"); git("remote", "add", "origin", `https://github.com/${TEST_OWNER}/demo.git`);
   writeFileSync(join(repo, "package.json"), '{"name":"demo"}'); writeFileSync(join(repo, "bun.lock"), "{}");
   git("add", "-A"); git("commit", "-qm", "x");
   const checkPr = async (p: { repo?: string; pr: number }) => ({ version: 1, repo: p.repo!, pr: p.pr, head: SHA, checkedAt: "", verdict: "pass" as const, steps: [] } as PrReceipt);
   const d = await daily({ github: true, maxPrs: 10, prBudgetMs: -1 }, env, checkPr);
-  const calls = readFileSync(join(root, "gh.log"), "utf8").trim().split("\n");
+  const calls = readFileSync(join(root, "gh.log"), "utf8").trim().split(/\r?\n/);
   // Only the two searches: no per-PR api calls after the budget is exhausted.
   expect(calls.map(c => c.split(" ").slice(0, 2).join(" "))).toEqual(["search prs", "search prs"]);
   expect(d.waiting).toBe(5);

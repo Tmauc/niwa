@@ -3,11 +3,11 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "../src/index";
-import { ID, KEY, SHA, TOKEN, HAS_NIWA, fixture, k003, pinOk, reasons, cleanup } from "./verify-fixture";
+import { ID, KEY, SHA, TOKEN, HAS_NIWA, HAS_SANDBOX, HAS_GITLEAKS, fixture, k003, pinOk, reasons, cleanup } from "./verify-fixture";
 
 afterEach(cleanup);
 
-test.skipIf(!HAS_NIWA)("P7 indirect script edit (test -> check) is not flagged", async () => {
+test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("P7 indirect script edit (test -> check) is not flagged (requires Linux bwrap or macOS sandbox-exec)", async () => {
   const f = fixture(); f.write("package.json", JSON.stringify({ scripts: { test: "sh -c 'npm_x=1; exit 0' && sh check.sh" } }));
   f.write("check.sh", "exit 1\n"); const base = f.commit(); writeFileSync(join(f.root, "keys"), KEY + "\n");
   f.workflow(pinOk); f.write("check.sh", "exit 0\n"); f.commit();
@@ -25,7 +25,7 @@ test.skipIf(!HAS_NIWA)("P8 redaction hides an executable payload from the review
   expect(receipt.patch.sha256).toBe(createHash("sha256").update(patch).digest("hex"));
 }, 30_000);
 
-test.skipIf(!HAS_NIWA)("P9 --run executes before the candidate scan and can plant an ignored fix", async () => {
+test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("P9 --run executes before the candidate scan and can plant an ignored fix (requires Linux bwrap or macOS sandbox-exec)", async () => {
   const f = fixture(); const dep = `${ID}|K001|DEPS-BOT|.github/dependabot.yml|`;
   writeFileSync(join(f.root, "keys"), dep + "\n"); f.write("README.md", "touch\n"); f.commit();
   const cmd = "printf '.github/dependabot.yml\\n' >> .git/info/exclude; printf 'version: 2\\nupdates:\\n  - package-ecosystem: github-actions\\n    cooldown:\\n      default-days: 30\\n' > .github/dependabot.yml";
@@ -38,12 +38,12 @@ test.skipIf(!HAS_NIWA)("P10 keys file inside the candidate worktree is accepted"
   writeFileSync(join(f.repo, ".git", "keys-in-git-dir"), KEY + "\n");
   await expect(f.check(["--keys", join(f.repo, ".git", "keys-in-git-dir")])).rejects.toThrow("keys must be outside");
 }, 30_000);
-test.skipIf(!HAS_NIWA)("P11 inline gitleaks:allow hides a real secret", async () => {
+test.skipIf(!HAS_NIWA || !HAS_GITLEAKS)("P11 inline gitleaks:allow hides a real secret (requires gitleaks on PATH)", async () => {
   const f = fixture(); const base = await k003(f);
   f.write("src/config.js", `export const githubToken = "${TOKEN}"; // gitleaks:allow\n`); f.commit();
   const { receipt } = await f.check([], base); expect(receipt.verdict).not.toBe("pass"); expect(receipt.flags.some(flag => flag.code === "secret-scan-policy")).toBe(true);
 }, 60_000);
-test.skipIf(!HAS_NIWA)("I3 verification commands run with an isolated temp HOME and cannot read host secrets, keychain, network, or write outside candidate", async () => {
+test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("I3 verification commands run with an isolated temp HOME and cannot read host secrets, keychain, network, or write outside candidate (requires Linux bwrap or macOS sandbox-exec)", async () => {
   const f = fixture(); f.workflow(pinOk); f.commit();
   const realHomeMarker = join(f.root, "home", ".ssh", "id_rsa");
   mkdirSync(join(f.root, "home", ".ssh"), { recursive: true });
@@ -119,7 +119,7 @@ test.skipIf(!HAS_NIWA)("a sparse checkout written by the worker cannot hide a ne
   expect(receipt.verdict).toBe("fail");
 }, 30_000);
 
-test.skipIf(!HAS_NIWA)("a command that repoints the candidate's .git never gets host git run on it", async () => {
+test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("a command that repoints the candidate's .git never gets host git run on it (requires Linux bwrap or macOS sandbox-exec)", async () => {
   const f = fixture(); f.workflow(pinOk); f.commit();
   const { receipt } = await f.check(["--run", "rm -f .git && git init -q ."]);
   expect(reasons(receipt)).toContain("candidate-changed");

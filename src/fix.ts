@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig, resolveTool } from "./config";
-import { execute, redact, reducedEnv, safeGitEnv, safeGitOptions, type Env } from "./process";
+import { execute, privateMode, redact, reducedEnv, safeGitEnv, safeGitOptions, type Env } from "./process";
 import { check, lotDir, readLot, writeLot } from "./ship";
 import type { Receipt } from "./verify";
 
@@ -26,7 +26,7 @@ export async function fix(item: number, env: Env): Promise<Fixed> {
   if (lot.fix || lot.verified) throw new Error(`Lot ${item} already has a commit; prepare a new lot`);
   const worktree = join(dir, "tree"), branch = `teire/item-${item}`, config = join(dir, "niwa.json");
   if (existsSync(worktree)) throw new Error(`${worktree} already exists: an earlier fix was interrupted, remove that worktree first`);
-  const keys = readFileSync(join(dir, "keys.txt"), "utf8").split("\n").map(k => k.trim()).filter(Boolean);
+  const keys = readFileSync(join(dir, "keys.txt"), "utf8").split(/\r?\n/).map(k => k.trim()).filter(Boolean);
   const katas = [...new Set(keys.map(k => k.split("|")[1] ?? ""))];
   if (!keys.length || katas.some(k => !/^K\d{3}$/.test(k))) throw new Error("The lot's keys file is empty or malformed");
 
@@ -63,7 +63,7 @@ export async function fix(item: number, env: Env): Promise<Fixed> {
     };
     const out: string[] = [];
     // Only the kata with an apply script; the keys of the others stay for a worker.
-    const fixable = (await execute([niwa, "list"], dir, reducedEnv(env), 60_000)).stdout.split("\n").filter(l => l.includes("(niwa apply:")).map(l => l.slice(0, 4));
+    const fixable = (await execute([niwa, "list"], dir, reducedEnv(env), 60_000)).stdout.split(/\r?\n/).filter(l => l.includes("(niwa apply:")).map(l => l.slice(0, 4));
     for (const kata of katas.filter(k => fixable.includes(k))) out.push(await run(["apply", kata, "--write"], [0]));
     const text = redact(out.join("\n")).slice(-20_000);
 
@@ -81,7 +81,7 @@ export async function fix(item: number, env: Env): Promise<Fixed> {
     const commit = (await git(worktree, ["rev-parse", "HEAD"])).trim();
     // The verification targets what this commit claims, and nothing more.
     rmSync(keysFixed, { force: true });
-    writeFileSync(keysFixed, fixed.join("\n") + "\n", { mode: 0o400 });
+    writeFileSync(keysFixed, fixed.join("\n") + "\n", { mode: privateMode(true) });
     lot.fix = { commit, left };
     writeLot(dir, lot);
     const receipt = await check(item, worktree, env);

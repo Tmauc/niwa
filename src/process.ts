@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { existsSync, readFileSync, realpathSync, renameSync } from "node:fs";
+import { dirname, join, posix, win32 } from "node:path";
 
 export type Env = Record<string, string | undefined>;
 export interface Execution {
@@ -14,9 +14,57 @@ export interface Execution {
   truncated: boolean;
 }
 
+/** Looks up an env variable, matching any casing on Windows (e.g. `Path` vs `PATH`). */
+export function envValue(env: Env, name: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (env[name] !== undefined || platform !== "win32") return env[name];
+  const lower = name.toLowerCase();
+  const key = Object.keys(env).find(k => k.toLowerCase() === lower);
+  return key === undefined ? undefined : env[key];
+}
+
+/** Candidate filenames to probe on PATH: on Windows, prefer native/batch launchers over extensionless sh scripts. */
+export function launcherCandidates(name: string, platform: NodeJS.Platform = process.platform): string[] {
+  if (platform !== "win32" || /\.(?:exe|cmd|bat)$/i.test(name)) return [name];
+  return [`${name}.exe`, `${name}.cmd`, `${name}.bat`];
+}
+
+/** Resolves an explicitly configured launcher path, preferring `.exe`/`.cmd`/`.bat` siblings on Windows. */
+export function resolveLauncher(
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+  exists: (p: string) => boolean = existsSync,
+): string {
+  if (platform !== "win32" || /\.(?:exe|cmd|bat)$/i.test(path)) return path;
+  for (const ext of [".exe", ".cmd", ".bat"]) {
+    if (exists(`${path}${ext}`)) return `${path}${ext}`;
+  }
+  return path;
+}
+
+/** Finds an executable on `env.PATH` (`Path` on Windows), or null. */
+export function findOnPath(
+  name: string,
+  env: Env = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (p: string) => boolean = existsSync,
+): string | null {
+  const pathVal = envValue(env, "PATH", platform) ?? "";
+  const sepChar = platform === "win32" ? ";" : ":";
+  const pathJoin = platform === "win32" ? win32.join : posix.join;
+  const candidates = launcherCandidates(name, platform);
+  for (const dir of pathVal.split(sepChar)) {
+    if (!dir) continue;
+    for (const candidate of candidates) {
+      const full = pathJoin(dir, candidate);
+      if (exists(full)) return full;
+    }
+  }
+  return null;
+}
+
 export function reducedEnv(env: Env, platform: NodeJS.Platform = process.platform): Env {
   const keys = platform === "win32"
-    ? ["PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "SYSTEMDRIVE"]
+    ? ["PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "SYSTEMDRIVE", "APPDATA", "LOCALAPPDATA"]
     : ["PATH", "HOME", "TMPDIR", "LANG"];
   const out: Env = {};
   for (const key of keys) {
@@ -26,11 +74,46 @@ export function reducedEnv(env: Env, platform: NodeJS.Platform = process.platfor
   return out;
 }
 
-/** Git options that disable hooks, fsmonitor, attributes files and signing. */
-export const SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null", "-c", "commit.gpgsign=false"];
+/** Null device path for git config: Git for Windows treats /dev/null as a folder in core.hooksPath. */
+export const nullDevice = (platform: NodeJS.Platform = process.platform): string => (platform === "win32" ? "NUL" : "/dev/null");
 
-export function safeGitEnv(env: Env): Env {
-  return { ...reducedEnv(env), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+/** Private file mode: on Windows 0o400 sets the DOS read-only bit and breaks cleanup/rename. */
+export const privateMode = (readonly = false, platform: NodeJS.Platform = process.platform): number =>
+  platform === "win32" ? 0o600 : readonly ? 0o400 : 0o600;
+
+/** Atomically replaces `dest` with `tmp`, retrying briefly on Windows transient sharing/AV locks. */
+export function replaceFileSync(tmp: string, dest: string, platform: NodeJS.Platform = process.platform): void {
+  const delays = platform === "win32" ? [10, 30, 80, 150] : [];
+  for (let i = 0; ; i++) {
+    try {
+      renameSync(tmp, dest);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (i >= delays.length || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw error;
+      Bun.sleepSync(delays[i]!);
+    }
+  }
+}
+
+export function sandboxUnavailableMessage(platform: NodeJS.Platform = process.platform): string {
+  if (platform === "linux" || platform === "darwin") {
+    return "bubblewrap (bwrap) is not installed: commands never run unsandboxed";
+  }
+  return "sandboxing is only implemented on Linux (bwrap) and macOS (sandbox-exec): commands never run unsandboxed";
+}
+
+/** Git options that disable hooks, fsmonitor, attributes files and signing for `platform`. */
+export function safeGitFlags(platform: NodeJS.Platform = process.platform): string[] {
+  const devNull = nullDevice(platform);
+  return ["-c", `core.hooksPath=${devNull}`, "-c", "core.fsmonitor=false", "-c", `core.attributesFile=${devNull}`, "-c", "commit.gpgsign=false"];
+}
+
+/** Git options that disable hooks, fsmonitor, attributes files and signing. */
+export const SAFE_GIT = safeGitFlags();
+
+export function safeGitEnv(env: Env, platform: NodeJS.Platform = process.platform): Env {
+  return { ...reducedEnv(env, platform), GIT_CONFIG_GLOBAL: nullDevice(platform), GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
 }
 
 /** Returns SAFE_GIT plus overrides that disable every checkout filter configured in `origin` (including include.path). */
@@ -38,19 +121,155 @@ export async function safeGitOptions(origin: string, gitEnv: Env, extra: string[
   const options = [...SAFE_GIT, ...extra];
   const r = await execute(["git", ...options, "config", "--local", "--includes", "--name-only", "--get-regexp", "^filter\\..*\\.(smudge|clean|process|required)$"], origin, gitEnv, 30_000);
   if (r.code !== 0 && r.code !== 1) throw new Error(`git config failed: ${redact(r.stderr || r.stdout).trim().slice(-300)}`);
-  for (const name of r.stdout.trim().split("\n").filter(Boolean)) {
+  for (const name of r.stdout.trim().split(/\r?\n/).filter(Boolean)) {
     options.push("-c", `${name}=${name.toLowerCase().endsWith(".required") ? "false" : ""}`);
   }
   return options;
 }
 
-/** Bound capture; kill the command's process group, including shell children. */
+export interface DirectLaunch {
+  argv: string[];
+  cwd?: string;
+  cwdEnv?: string;
+  entry: string;
+  config?: string;
+}
+
+const isSafeRelativeLauncherPath = (rel: string): boolean => {
+  if (!rel || rel.startsWith("/") || rel.startsWith("\\") || rel.includes(":")) return false;
+  if (/[\x00-\x1f\x7f%&|^!<>"`]/.test(rel)) return false;
+  return !rel.split(/[\\/]/).some(seg => seg === "" || seg === "." || seg === "..");
+};
+
+/**
+ * Recognizes our own Bun .cmd launchers (niwa.cmd, ido.cmd, teire.cmd, and matching test shims)
+ * so teire invokes Bun directly without cmd.exe ever re-parsing arguments (CVE-2024-27980).
+ */
+export function parseSuiteCmdLauncher(
+  content: string,
+  launcherPath: string,
+  bunExec = process.execPath,
+  platform: NodeJS.Platform = process.platform,
+): DirectLaunch | null {
+  const lines = content
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => l !== "" && !/^(?:rem(?:\s|$)|::)/i.test(l));
+  if (lines.length < 5 || lines.length > 8) return null;
+  let i = 0;
+  if (!/^@echo\s+off$/i.test(lines[i++]!)) return null;
+  if (!/^setlocal$/i.test(lines[i++]!)) return null;
+  let cwdEnv: string | undefined;
+  const setCwd = /^set\s+"([A-Z][A-Z0-9_]*)=(%CD%)"$/i.exec(lines[i]!);
+  if (setCwd) {
+    cwdEnv = setCwd[1]!;
+    i++;
+  }
+  const hasPushd = /^pushd\s+"%~dp0"(?:\s*\|\|\s*exit\s+\/b\s+\d+)?$/i.test(lines[i] ?? "");
+  if (hasPushd) i++;
+  if (cwdEnv && !hasPushd) return null;
+  const bunLine = /^bun(?:\s+(?:"--config=%~dp0([^"]+)"|--config="%~dp0([^"]+)"))?\s+--no-env-file\s+"%~dp0([^"]+)"\s+%\*$/i.exec(lines[i++] ?? "");
+  if (!bunLine) return null;
+  if (!/^set\s+"code=%ERRORLEVEL%"$/i.test(lines[i++] ?? "")) return null;
+  const hasPopd = /^popd$/i.test(lines[i] ?? "");
+  if (hasPopd !== hasPushd) return null;
+  if (hasPopd) i++;
+  if (!/^exit\s+\/b\s+%code%$/i.test(lines[i++] ?? "")) return null;
+  if (i !== lines.length) return null;
+  const configRel = bunLine[1] ?? bunLine[2];
+  const entryRel = bunLine[3]!;
+  if (!isSafeRelativeLauncherPath(entryRel)) return null;
+  if (configRel !== undefined && !isSafeRelativeLauncherPath(configRel)) return null;
+  const pathMod = platform === "win32" ? win32 : posix;
+  const dir = pathMod.dirname(launcherPath);
+  const entry = pathMod.join(dir, ...entryRel.split(/[\\/]/));
+  const config = configRel !== undefined ? pathMod.join(dir, ...configRel.split(/[\\/]/)) : undefined;
+  const argv = [bunExec, ...(config ? [`--config=${config}`] : []), "--no-env-file", entry];
+  return { argv, ...(hasPushd ? { cwd: dir } : {}), ...(cwdEnv ? { cwdEnv } : {}), entry, ...(config ? { config } : {}) };
+}
+
+function withEnvVar(env: Env, name: string, value: string, platform: NodeJS.Platform): Env {
+  const out: Env = platform === "win32"
+    ? Object.fromEntries(Object.entries(env).filter(([k]) => k.toLowerCase() !== name.toLowerCase()))
+    : { ...env };
+  out[name] = value;
+  return out;
+}
+
+export type ResolvedSpawn =
+  | { argv: string[]; cwd: string; env: Env; missing?: false }
+  | { argv: string[]; cwd: string; env: Env; missing: true }
+  | { refused: string };
+
+/** Resolves an argv for spawn: on Windows, rewrites recognized suite `.cmd` launchers to direct Bun calls and refuses arbitrary `.cmd`/`.bat` files. */
+export function resolveSpawn(
+  argv: string[],
+  cwd: string,
+  env: Env,
+  opts: {
+    platform?: NodeJS.Platform;
+    bunExec?: string;
+    exists?: (p: string) => boolean;
+    readFile?: (p: string) => string;
+  } = {},
+): ResolvedSpawn {
+  const platform = opts.platform ?? process.platform;
+  if (platform !== "win32" || !argv[0]) return { argv, cwd, env };
+  const exists = opts.exists ?? existsSync;
+  const readFile = opts.readFile ?? ((p: string) => readFileSync(p, "utf8"));
+  const bunExec = opts.bunExec ?? process.execPath;
+  const rawCmd = argv[0];
+  const resolved = !/[\\/]/.test(rawCmd) && !/\.(?:exe|cmd|bat)$/i.test(rawCmd)
+    ? findOnPath(rawCmd, env, platform, exists) ?? rawCmd
+    : resolveLauncher(rawCmd, platform, exists);
+  if (!/\.(?:cmd|bat)$/i.test(resolved)) return { argv: [resolved, ...argv.slice(1)], cwd, env };
+  if (!exists(resolved)) return { argv: [resolved, ...argv.slice(1)], cwd, env, missing: true };
+  let content: string;
+  try {
+    content = readFile(resolved);
+  } catch (error) {
+    return { refused: `Refused to run unreadable batch launcher ${resolved}: ${(error as Error).message}` };
+  }
+  const direct = parseSuiteCmdLauncher(content, resolved, bunExec, platform);
+  if (!direct) {
+    return { refused: `Refused to execute unrecognized batch launcher ${resolved} via cmd.exe (CVE-2024-27980): use an .exe or a direct Bun launcher` };
+  }
+  const childCwd = direct.cwd ?? cwd;
+  if (!exists(direct.entry) || (direct.config && !exists(direct.config))) {
+    return { argv: [...direct.argv, ...argv.slice(1)], cwd: childCwd, env, missing: true };
+  }
+  const childEnv = direct.cwdEnv ? withEnvVar(env, direct.cwdEnv, cwd, platform) : env;
+  return { argv: [...direct.argv, ...argv.slice(1)], cwd: childCwd, env: childEnv };
+}
+
+/** Command to terminate a process tree on Windows; null on POSIX where process groups are used. */
+export function killTreeArgv(pid: number, env: Env = {}, platform: NodeJS.Platform = process.platform): string[] | null {
+  if (platform !== "win32" || !Number.isInteger(pid) || pid <= 0) return null;
+  const systemRoot = envValue(env, "SystemRoot", platform) || "C:\\Windows";
+  return [win32.join(systemRoot, "System32", "taskkill.exe"), "/T", "/F", "/PID", String(pid)];
+}
+
+/** Bound capture; kill the command's process group (or process tree on Windows), including shell children. */
 export function execute(argv: string[], cwd: string, env: Env, timeoutMs: number, limit = 2_000_000): Promise<Execution> {
+  const prepared = resolveSpawn(argv, cwd, env);
+  if ("refused" in prepared) {
+    return Promise.resolve({ code: 126, signal: null, durationMs: 0, stdout: "", stderr: prepared.refused, timedOut: false, missing: false, truncated: false });
+  }
+  if (prepared.missing) {
+    return Promise.resolve({ code: null, signal: null, durationMs: 0, stdout: "", stderr: `ENOENT: ${prepared.argv[0]}`, timedOut: false, missing: true, truncated: false });
+  }
   return new Promise(resolve => {
     const started = performance.now();
     let stdout = "", stderr = "", timedOut = false, missing = false, truncated = false;
     let escalation: ReturnType<typeof setTimeout> | undefined;
-    const child = spawn(argv[0]!, argv.slice(1), { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    const isWin = process.platform === "win32";
+    const child = spawn(prepared.argv[0]!, prepared.argv.slice(1), {
+      cwd: prepared.cwd,
+      env: prepared.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: !isWin,
+      windowsHide: true,
+    });
     const append = (old: string, chunk: Buffer) => {
       const next = old + chunk.toString();
       if (next.length > limit) truncated = true;
@@ -58,26 +277,40 @@ export function execute(argv: string[], cwd: string, env: Env, timeoutMs: number
     };
     child.stdout.on("data", chunk => { stdout = append(stdout, chunk); });
     child.stderr.on("data", chunk => { stderr = append(stderr, chunk); });
-    const kill = (signal: NodeJS.Signals) => {
-      try { if (child.pid && process.platform !== "win32") process.kill(-child.pid, signal); else child.kill(signal); } catch { /* Already gone. */ }
+    const kill = (signal: NodeJS.Signals, tree = false) => {
+      try {
+        if (!child.pid) return;
+        if (!isWin) process.kill(-child.pid, signal);
+        else if (tree) {
+          const cmd = killTreeArgv(child.pid, prepared.env, process.platform);
+          if (cmd) {
+            const killer = spawn(cmd[0]!, cmd.slice(1), { stdio: "ignore", windowsHide: true });
+            killer.on("error", () => { try { child.kill(signal); } catch { /* Already gone. */ } });
+          } else child.kill(signal);
+        } else child.kill(signal);
+      } catch { /* Already gone. */ }
     };
     const timeout = setTimeout(() => {
       timedOut = true;
-      kill("SIGTERM");
-      escalation = setTimeout(() => kill("SIGKILL"), 200);
+      kill("SIGTERM", true);
+      escalation = setTimeout(() => kill("SIGKILL", true), 200);
     }, timeoutMs);
     let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
     child.on("error", error => { missing = (error as NodeJS.ErrnoException).code === "ENOENT"; stderr = String(error); });
     child.on("exit", () => {
       // Kill any lingering background children in the process group on every exit.
-      kill("SIGTERM");
-      cleanupTimer = setTimeout(() => kill("SIGKILL"), 50);
+      if (!isWin) {
+        kill("SIGTERM");
+        cleanupTimer = setTimeout(() => kill("SIGKILL"), 50);
+      } else if (timedOut) {
+        kill("SIGKILL", true);
+      }
     });
     child.on("close", (code, signal) => {
       clearTimeout(timeout);
       if (escalation) clearTimeout(escalation);
       if (cleanupTimer) clearTimeout(cleanupTimer);
-      kill("SIGKILL");
+      if (!isWin) kill("SIGKILL");
       resolve({ code, signal, durationMs: Math.round(performance.now() - started), stdout, stderr, timedOut, missing, truncated });
     });
   });

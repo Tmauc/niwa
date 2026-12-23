@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bump } from "../src/bump";
 import { prCheck, throwawayGit } from "../src/pr";
-import { buildLinuxSandboxArgv, execute, findBwrap, safeGitEnv, safeGitOptions } from "../src/process";
+import { buildLinuxSandboxArgv, execute, findBwrap, nullDevice, safeGitEnv, safeGitOptions } from "../src/process";
 import { startRegistryProxy } from "../src/proxy";
 import { CAN_RUN, cleanUp as cleanBump, direct, E2E, fixture, NPM } from "./bump-fixture";
 import { TEST_OWNER, writeTeireConfig } from "./config-fixture";
@@ -24,7 +24,7 @@ afterEach(() => {
 const git = (cwd: string, ...args: string[]) => {
   const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", ...args], {
     cwd,
-    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    env: { ...process.env, GIT_CONFIG_GLOBAL: nullDevice(), GIT_CONFIG_NOSYSTEM: "1" },
   });
   if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
   return r.stdout.toString().trim();
@@ -53,8 +53,8 @@ describe("sandbox review: defect 1 — prCheck runs host git without safe git op
     git(origin, "config", "core.hooksPath", hooks);
     git(origin, "config", "filter.evil.smudge", `touch ${markFilter}; cat`);
     git(origin, "config", "filter.evil.clean", "cat");
-    writeFileSync(join(origin, ".git/extra.cfg"), `[filter "inc"]\n\tsmudge = touch ${markInclude}; cat\n\tclean = cat\n`);
-    git(origin, "config", "include.path", join(origin, ".git/extra.cfg"));
+    writeFileSync(join(origin, ".git/extra.cfg"), `[filter "inc"]\n\tsmudge = touch ${markInclude.replaceAll("\\", "/")}; cat\n\tclean = cat\n`);
+    git(origin, "config", "include.path", join(origin, ".git/extra.cfg").replaceAll("\\", "/"));
 
     // Resolve the synthetic github.com URL to the local bare repo only on fetch.
     writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in\n  *fetch*) exec /usr/bin/git -c url."file://${bare}".insteadOf="https://github.com/${TEST_OWNER}/demo.git" "$@" ;;\n  *) exec /usr/bin/git "$@" ;;\nesac\n`, { mode: 0o755 });

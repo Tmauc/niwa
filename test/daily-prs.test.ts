@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join } from "node:path";
 import { daily } from "../src/daily";
-import type { Env } from "../src/process";
+import { nullDevice, type Env } from "../src/process";
 import type { PrReceipt } from "../src/pr";
-import { HAS_NIWA, TEST_OWNER, writeTeireConfig } from "./config-fixture";
+import { HAS_NIWA, TEST_OWNER, writeFakeTool, writeTeireConfig } from "./config-fixture";
 
 const SHA = "a".repeat(40);
 const folders: string[] = [];
@@ -33,25 +33,24 @@ function setup(routes: {
   writeFileSync(join(root, "runs1.json"), JSON.stringify(page1));
   writeFileSync(join(root, "runs2.json"), JSON.stringify(page2));
   writeFileSync(join(root, "status.json"), JSON.stringify(status));
-  const gh = join(bin, "gh");
-  writeFileSync(gh, `#!/bin/sh
-case "$*" in
-  search*) cat ${root}/prs.json;;
-  *check-runs*page=2*) cat ${root}/runs2.json;;
-  *check-runs*) cat ${root}/runs1.json;;
-  */commits/*/status*) cat ${root}/status.json;;
-  */pulls/*/commits*) cat ${root}/commits.json;;
-  */pulls/*) cat ${root}/pull.json;;
-  *) exit 1;;
-esac
+  writeFakeTool(bin, "gh", `
+import { readFileSync } from "node:fs";
+const root = ${JSON.stringify(root)};
+const joined = process.argv.slice(2).join(" ");
+const send = (name: string) => process.stdout.write(readFileSync(root + "/" + name, "utf8"));
+if (joined.startsWith("search")) send("prs.json");
+else if (joined.includes("check-runs") && joined.includes("page=2")) send("runs2.json");
+else if (joined.includes("check-runs")) send("runs1.json");
+else if (/\\/commits\\/.*\\/status/.test(joined)) send("status.json");
+else if (/\\/pulls\\/.*\\/commits/.test(joined)) send("commits.json");
+else if (joined.includes("/pulls/")) send("pull.json");
+else process.exit(1);
 `);
-  chmodSync(gh, 0o755);
-  const ido = join(bin, "ido");
-  writeFileSync(ido, "#!/bin/sh\nexit 0\n"); chmodSync(ido, 0o755);
-  const env: Env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(root, "home"), TMPDIR: join(root, "tmp"), LANG: "C", XDG_STATE_HOME: state, NIWA_CONFIG: join(root, "niwa.json"), TEIRE_CONFIG: writeTeireConfig(root, { ido, lang: "fr" }) };
-  const off = Object.fromEntries(["K002", "K003", "K004", "K005", "K006", "K007", "K008", "K011", "K012", "K013"].map(k => [k, { enabled: false }]));
+  const ido = writeFakeTool(bin, "ido", "process.exit(0);\n");
+  const env: Env = { PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: join(root, "home"), TMPDIR: join(root, "tmp"), LANG: "C", XDG_STATE_HOME: state, NIWA_CONFIG: join(root, "niwa.json"), TEIRE_CONFIG: writeTeireConfig(root, { ido, lang: "fr" }) };
+  const off = Object.fromEntries(["K002", "K003", "K004", "K005", "K006", "K007", "K008", "K011", "K012", "K013", "K014", "K015", "K016", "K017", "K018", "K019"].map(k => [k, { enabled: false }]));
   writeFileSync(join(root, "niwa.json"), JSON.stringify({ roots: [join(root, "code")], kata: off }));
-  const git = (...a: string[]) => { const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@localhost", ...a], { cwd: repo, encoding: "utf8" }); if (r.status) throw new Error(r.stderr); };
+  const git = (...a: string[]) => { const r = spawnSync("git", ["-c", `core.hooksPath=${nullDevice()}`, "-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@localhost", ...a], { cwd: repo, encoding: "utf8" }); if (r.status) throw new Error(r.stderr); };
   git("init", "-q"); git("remote", "add", "origin", `https://github.com/${TEST_OWNER}/demo.git`);
   writeFileSync(join(repo, "package.json"), '{"name":"demo"}'); writeFileSync(join(repo, "bun.lock"), "{}");
   git("add", "-A"); git("commit", "-qm", "x");

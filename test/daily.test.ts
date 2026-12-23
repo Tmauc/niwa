@@ -1,40 +1,78 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join } from "node:path";
 import { advise, daily, summarize, type Daily } from "../src/daily";
-import type { Env } from "../src/process";
+import { nullDevice, resolveSpawn, type Env } from "../src/process";
 import type { PrReceipt } from "../src/pr";
-import { HAS_NIWA, TEST_NIWA, TEST_OWNER, fakeGithubToken, writeTeireConfig } from "./config-fixture";
+import { HAS_NIWA, TEST_NIWA, TEST_OWNER, fakeGithubToken, writeFakeTool, writeTeireConfig } from "./config-fixture";
 
 const NIWA = TEST_NIWA;
 const SHA = "a".repeat(40), TOKEN = fakeGithubToken();
 const folders: string[] = [];
 afterEach(() => { for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const niwaForward = () => {
+  const p = resolveSpawn([NIWA], process.cwd(), process.env);
+  return "refused" in p ? { argv: [NIWA], cwd: process.cwd() } : { argv: p.argv, cwd: p.cwd };
+};
 
-/** The real niwa on a disposable repository; gh and ido, which need the network, are scripts. */
-function setup(options: { ido?: string; prs?: object[]; runs?: object[]; gh?: string; lang?: "en" | "fr" } = {}) {
+interface GhMock {
+  exitCode?: number;
+  stderr?: string;
+  denyCheckRuns?: boolean;
+  denyStatus?: boolean;
+  actionsRunConclusion?: string;
+  statusState?: string;
+  mergeableState?: string;
+}
+
+/** The real niwa on a disposable repository; gh and ido, which need the network, are Bun fakes. */
+function setup(options: { ido?: string; prs?: object[]; runs?: object[]; gh?: GhMock; lang?: "en" | "fr" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "teire-daily-")); folders.push(root);
   const repo = join(root, "code/demo"), bin = join(root, "bin"), state = join(root, "state");
   for (const d of [repo, bin, state, join(root, "home"), join(root, "tmp")]) mkdirSync(d, { recursive: true });
-  const script = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); return join(bin, name); };
-  writeFileSync(join(root, "prs.json"), JSON.stringify(options.prs ?? [])); writeFileSync(join(root, "runs.json"), JSON.stringify({ check_runs: options.runs ?? [] }));
-  script("gh", options.gh ?? `echo "$@" >> ${root}/gh.log\ncase "$*" in search*) cat ${root}/prs.json;; *check-runs*) cat ${root}/runs.json;; */commits/*/status*) echo '{"state":"pending","total_count":0,"statuses":[]}';; */pulls/*/commits*) echo '[{"author":{"login":"dependabot[bot]"},"committer":{"login":"web-flow"}}]';; *pulls*) echo '{"state":"open","draft":false,"user":{"login":"dependabot[bot]","type":"Bot"},"head":{"sha":"${SHA}"},"commits":1}';; *) exit 1;; esac`);
-  const ido = script("ido", options.ido ?? "exit 0");
-  const env: Env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(root, "home"), TMPDIR: join(root, "tmp"), LANG: "C", XDG_STATE_HOME: state, NIWA_CONFIG: join(root, "niwa.json"),
+  writeFileSync(join(root, "prs.json"), JSON.stringify(options.prs ?? []));
+  writeFileSync(join(root, "runs.json"), JSON.stringify({ check_runs: options.runs ?? [] }));
+  const ghCfg = join(root, "gh-config.json");
+  writeFileSync(ghCfg, JSON.stringify(options.gh ?? {}));
+  writeFakeTool(bin, "gh", `
+import { appendFileSync, readFileSync } from "node:fs";
+const root = ${JSON.stringify(root)};
+const cfg = JSON.parse(readFileSync(${JSON.stringify(ghCfg)}, "utf8"));
+if (cfg.exitCode) { if (cfg.stderr) console.error(cfg.stderr); process.exit(cfg.exitCode); }
+const joined = process.argv.slice(2).join(" ");
+appendFileSync(root + "/gh.log", joined + "\\n");
+if (joined.startsWith("search")) process.stdout.write(readFileSync(root + "/prs.json", "utf8"));
+else if (joined.includes("check-runs")) {
+  if (cfg.denyCheckRuns) { console.error("gh: Resource not accessible by personal access token (HTTP 403)"); process.exit(1); }
+  process.stdout.write(readFileSync(root + "/runs.json", "utf8"));
+} else if (joined.includes("actions/runs")) {
+  process.stdout.write(JSON.stringify({ total_count: 1, workflow_runs: [{ status: "completed", conclusion: cfg.actionsRunConclusion ?? "success" }] }));
+} else if (/\\/commits\\/.*\\/status/.test(joined)) {
+  if (cfg.denyStatus) { console.error("gh: Resource not accessible by personal access token (HTTP 403)"); process.exit(1); }
+  if (cfg.statusState) process.stdout.write(JSON.stringify({ state: cfg.statusState, total_count: 1 }));
+  else process.stdout.write('{"state":"pending","total_count":0,"statuses":[]}');
+} else if (/\\/pulls\\/.*\\/commits/.test(joined)) {
+  process.stdout.write('[{"author":{"login":"dependabot[bot]"},"committer":{"login":"web-flow"}}]');
+} else if (joined.includes("pulls")) {
+  process.stdout.write(JSON.stringify({ state: "open", draft: false, user: { login: "dependabot[bot]", type: "Bot" }, head: { sha: ${JSON.stringify(SHA)} }, commits: 1, ...(cfg.mergeableState ? { mergeable_state: cfg.mergeableState } : {}) }));
+} else process.exit(1);
+`);
+  const ido = writeFakeTool(bin, "ido", options.ido ?? "process.exit(0);\n");
+  const env: Env = { PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: join(root, "home"), TMPDIR: join(root, "tmp"), LANG: "C", XDG_STATE_HOME: state, NIWA_CONFIG: join(root, "niwa.json"),
     TEIRE_CONFIG: writeTeireConfig(root, { ido, lang: options.lang ?? "fr" }), GH_TOKEN: TOKEN };
   // Machine kata off: this test is about the chain, not about the machine it runs on.
-  const off = Object.fromEntries(["K002", "K003", "K004", "K005", "K006", "K007", "K008", "K011", "K012", "K013"].map(k => [k, { enabled: false }]));
+  const off = Object.fromEntries(["K002", "K003", "K004", "K005", "K006", "K007", "K008", "K011", "K012", "K013", "K014", "K015", "K016", "K017", "K018", "K019"].map(k => [k, { enabled: false }]));
   writeFileSync(join(root, "niwa.json"), JSON.stringify({ roots: [join(root, "code")], kata: off }));
-  const git = (...a: string[]) => { const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@localhost", ...a], { cwd: repo, encoding: "utf8" }); if (r.status) throw new Error(r.stderr); };
+  const git = (...a: string[]) => { const r = spawnSync("git", ["-c", `core.hooksPath=${nullDevice()}`, "-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@localhost", ...a], { cwd: repo, encoding: "utf8" }); if (r.status) throw new Error(r.stderr); };
   git("init", "-q"); git("remote", "add", "origin", `https://github.com/${TEST_OWNER}/demo.git`);
   writeFileSync(join(repo, "package.json"), '{"name":"demo"}'); writeFileSync(join(repo, "bun.lock"), "{}");
   git("add", "-A"); git("commit", "-qm", "x");
   const tested: number[] = [];
   const checkPr = (verdict: PrReceipt["verdict"], head = SHA) => async (p: { repo?: string; pr: number }) => { tested.push(p.pr); return { version: 1, repo: p.repo!, pr: p.pr, head, checkedAt: "", verdict, steps: [] } as PrReceipt; };
   const run = (github = true, verdict: PrReceipt["verdict"] = "pass", maxPrs = 10, head?: string) => daily({ github, maxPrs, prBudgetMs: 60_000 }, env, checkPr(verdict, head));
-  return { root, repo, state, env, run, tested, ido };
+  return { root, repo, bin, state, env, run, tested, ido, setGh: (next: GhMock) => writeFileSync(ghCfg, JSON.stringify(next)) };
 }
 const pr = (number: number, title = "Bump x") => ({ number, title, url: "https://evil.example/", repository: { name: "demo" } });
 
@@ -50,7 +88,7 @@ test.skipIf(!HAS_NIWA)("the first run is a starting point, the second one says n
 }, 60_000);
 
 test.skipIf(!HAS_NIWA)("ido, gh or a kata that fails is named first, and the rest is still read", async () => {
-  const s = setup({ ido: `echo "OSV unreachable with ${TOKEN}" >&2; exit 3`, gh: "echo 'HTTP 403' >&2; exit 1" });
+  const s = setup({ ido: `console.error(${JSON.stringify(`OSV unreachable with ${TOKEN}`)}); process.exit(3);`, gh: { exitCode: 1, stderr: "HTTP 403" } });
   const d = await s.run();
   expect(d.missing).toHaveLength(2);
   expect(d.missing[0]).toContain("OSV unreachable"); expect(d.missing[1]).toContain("HTTP 403");
@@ -61,9 +99,17 @@ test.skipIf(!HAS_NIWA)("ido, gh or a kata that fails is named first, and the res
 
 test.skipIf(!HAS_NIWA)("a crash of niwa is an error, never yesterday's report", async () => {
   const s = setup(); await s.run(false);
-  writeFileSync(join(s.root, "bin/niwa"), `#!/bin/sh\nif [ "$1" = check ]; then echo 'SyntaxError' >&2; exit 1; fi\nexec ${NIWA} "$@"\n`); chmodSync(join(s.root, "bin/niwa"), 0o755);
-  s.env.TEIRE_CONFIG = writeTeireConfig(s.root, { niwa: join(s.root, "bin/niwa"), ido: s.ido, lang: "fr" });
-  expect(s.run(false)).rejects.toThrow("SyntaxError");
+  const fwd = niwaForward();
+  const wrapper = writeFakeTool(s.bin, "niwa", `
+import { spawnSync } from "node:child_process";
+const args = process.argv.slice(2);
+if (args[0] === "check") { console.error("SyntaxError"); process.exit(1); }
+const [cmd, ...rest] = ${JSON.stringify(fwd.argv)};
+const r = spawnSync(cmd, [...rest, ...args], { cwd: ${JSON.stringify(fwd.cwd)}, env: { ...process.env, NIWA_CWD: process.cwd() }, stdio: "inherit" });
+process.exit(r.status ?? 1);
+`);
+  s.env.TEIRE_CONFIG = writeTeireConfig(s.root, { niwa: wrapper, ido: s.ido, lang: "fr" });
+  await expect(s.run(false)).rejects.toThrow("SyntaxError");
 }, 60_000);
 
 test.skipIf(!HAS_NIWA)("a finding about a repository names it, even when the machine kata found it", async () => {
@@ -72,13 +118,19 @@ test.skipIf(!HAS_NIWA)("a finding about a repository names it, even when the mac
   const savedId = "2026-12-23T00-00-00-000Z";
   const report = { from: {}, to: { id: savedId, date: "2026-12-23T00:00:00.000Z" }, incomplete: false, new: [{ ...finding, path: `github.com/${TEST_OWNER}/web/pnpm-lock.yaml` }, { ...finding, path: ".gemini/config.json" }], resolved: [], persisting: [], notRechecked: [], errors: [] };
   writeFileSync(join(s.root, "report.json"), JSON.stringify(report));
-  writeFileSync(join(s.root, "bin/niwa"), `#!/bin/sh\ncase "$*" in check*) echo '[]'; echo 'niwa: run saved: /tmp/${savedId}.json' >&2;; *json*) cat ${s.root}/report.json;; *html*) echo '<!DOCTYPE html><html></html>';; esac\n`); chmodSync(join(s.root, "bin/niwa"), 0o755);
-  s.env.TEIRE_CONFIG = writeTeireConfig(s.root, { niwa: join(s.root, "bin/niwa"), ido: s.ido, lang: "fr" });
+  const wrapper = writeFakeTool(s.bin, "niwa", `
+import { readFileSync } from "node:fs";
+const joined = process.argv.slice(2).join(" ");
+if (joined.startsWith("check")) { console.log("[]"); console.error("niwa: run saved: /tmp/${savedId}.json"); }
+else if (joined.includes("json")) process.stdout.write(readFileSync(${JSON.stringify(join(s.root, "report.json"))}, "utf8"));
+else if (joined.includes("html")) console.log("<!DOCTYPE html><html></html>");
+`);
+  s.env.TEIRE_CONFIG = writeTeireConfig(s.root, { niwa: wrapper, ido: s.ido, lang: "fr" });
   expect((await s.run(false)).urgent.map(u => u.target)).toEqual([`github.com/${TEST_OWNER}/web/pnpm-lock.yaml`, "machine:x"]);
 }, 60_000);
 
 test.skipIf(!HAS_NIWA)("without --github, ido only fetches the editor lists, without the token, and gh is not called", async () => {
-  const s = setup({ ido: 'echo "$@ token=$GH_TOKEN" > "$XDG_STATE_HOME/ido.log"' });
+  const s = setup({ ido: `import { writeFileSync } from "node:fs"; writeFileSync(process.env.XDG_STATE_HOME + "/ido.log", process.argv.slice(2).join(" ") + " token=" + (process.env.GH_TOKEN ?? "") + "\\n");` });
   expect((await s.run(false)).missing).toEqual([]);
   expect(readFileSync(join(s.state, "ido.log"), "utf8")).toBe("collect --editors token=\n");
   expect(existsSync(join(s.root, "gh.log"))).toBe(false);
@@ -118,8 +170,9 @@ test("advice: a failure anywhere wins, and nothing is ready without a proof", ()
 test.skipIf(!HAS_NIWA)("two runs at once are refused, a crashed one does not block for ever", async () => {
   const s = setup(), lock = join(s.state, "teire/daily/lock");
   mkdirSync(join(s.state, "teire/daily"), { recursive: true }); writeFileSync(lock, "");
-  expect(s.run(false)).rejects.toThrow("in progress");
-  spawnSync("touch", ["-d", "4 hours ago", lock]);
+  await expect(s.run(false)).rejects.toThrow("in progress");
+  const past = new Date(Date.now() - 4 * 3600_000);
+  utimesSync(lock, past, past);
   expect((await s.run(false)).missing).toEqual([]); expect(existsSync(lock)).toBe(false);
 }, 60_000);
 
@@ -165,9 +218,7 @@ test("the same flaw in several places is said once, critical first, then the wid
 });
 
 test.skipIf(!HAS_NIWA)("a token that may not read the checks is said once; the PR is tested, never called ready", async () => {
-  const s = setup({ prs: [pr(1), pr(2)] });
-  const gh = readFileSync(join(s.root, "bin/gh"), "utf8");
-  writeFileSync(join(s.root, "bin/gh"), gh.replace('case "$*" in', 'case "$*" in *check-runs*|*/status*) echo "gh: Resource not accessible by personal access token (HTTP 403)" >&2; exit 1;;'));
+  const s = setup({ prs: [pr(1), pr(2)], gh: { denyCheckRuns: true, denyStatus: true } });
   const d = await s.run();
   expect(d.missing).toEqual([]); expect(s.tested).toEqual([1, 2]);
   expect(d.pullRequests.map(p => [p.local, p.github, p.advice])).toEqual([["pass", "unreadable", "check by hand"], ["pass", "unreadable", "check by hand"]]);
@@ -180,12 +231,7 @@ test.skipIf(!HAS_NIWA)("without the right to read check runs, Actions, statuses 
     ["blocked", "success", "success", "unreadable", "check by hand"], ["clean", "success", "failure", "red", "failing"],
   ];
   for (const [mergeable, run, status, github, advice] of cases) {
-    const s = setup({ prs: [pr(1)] });
-    const gh = readFileSync(join(s.root, "bin/gh"), "utf8");
-    writeFileSync(join(s.root, "bin/gh"), gh.replace('case "$*" in', `case "$*" in
-      *check-runs*) echo "gh: Resource not accessible by personal access token (HTTP 403)" >&2; exit 1;;
-      *actions/runs*) echo '{"total_count":1,"workflow_runs":[{"status":"completed","conclusion":"${run}"}]}'; exit 0;;
-      */status*) echo '{"state":"${status}","total_count":1}'; exit 0;;`).replace('"commits":1', `"commits":1,"mergeable_state":"${mergeable}"`).replace(`{"head":{"sha":"${SHA}"}`, `{"mergeable_state":"${mergeable}","head":{"sha":"${SHA}"}`));
+    const s = setup({ prs: [pr(1)], gh: { denyCheckRuns: true, actionsRunConclusion: run, statusState: status, mergeableState: mergeable } });
     const d = await s.run();
     expect([mergeable, run, status, d.pullRequests[0]?.github, d.pullRequests[0]?.advice]).toEqual([mergeable, run, status, github, advice]);
   }

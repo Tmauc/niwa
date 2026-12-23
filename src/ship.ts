@@ -1,10 +1,10 @@
 // A lot is prepared before its worker starts (frozen inputs the worker cannot touch), verified,
 // then shipped only after the owner's answer on the approval item names the verified commit.
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { isValidOwner, isValidRepo, loadConfig, resolveTool } from "./config";
-import { execute, SAFE_GIT, safeGitEnv, type Env } from "./process";
+import { execute, envValue, privateMode, replaceFileSync, SAFE_GIT, safeGitEnv, type Env } from "./process";
 import { MESSAGES } from "./text";
 import { verify, type Receipt } from "./verify";
 
@@ -16,13 +16,16 @@ export interface Lot {
 }
 
 const OWNER_REMOTE = /^(?:git@github\.com:|https:\/\/github\.com\/|ssh:\/\/git@github\.com\/)([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?$/;
-export const stateDir = (env: Env) => join(env.XDG_STATE_HOME || join(env.HOME || homedir(), ".local/state"), "teire");
+const callerHome = (env: Env, platform: NodeJS.Platform = process.platform) =>
+  envValue(env, "HOME", platform) || (platform === "win32" ? envValue(env, "USERPROFILE", platform) : undefined) || homedir();
+export const stateDir = (env: Env, platform: NodeJS.Platform = process.platform) =>
+  join(envValue(env, "XDG_STATE_HOME", platform) || join(callerHome(env, platform), ".local/state"), "teire");
 export const lotDir = (env: Env, item: number) => join(stateDir(env), `item-${item}`);
 export const readLot = (dir: string): Lot => JSON.parse(readFileSync(join(dir, "lot.json"), "utf8"));
 export const writeLot = (dir: string, lot: Lot) => {
   const file = join(dir, "lot.json"), tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(lot, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, file);
+  writeFileSync(tmp, JSON.stringify(lot, null, 2) + "\n", { mode: privateMode(false) });
+  try { replaceFileSync(tmp, file); } finally { rmSync(tmp, { force: true }); }
 };
 
 async function sh(argv: string[], cwd: string, env: Env, timeoutMs = 120_000) {
@@ -93,9 +96,9 @@ export async function prepare(p: { item: number; origin: string; keysFile: strin
   const defaultBranch = (await git("symbolic-ref", "--short", "refs/remotes/origin/HEAD")).replace(/^origin\//, "");
   const base = await git("rev-parse", `origin/${defaultBranch}`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const config = env.NIWA_CONFIG || join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "niwa/config.json");
-  copyFileSync(config, join(dir, "niwa.json")); chmodSync(join(dir, "niwa.json"), 0o400);
-  copyFileSync(p.keysFile, join(dir, "keys.txt")); chmodSync(join(dir, "keys.txt"), 0o400);
+  const config = envValue(env, "NIWA_CONFIG") || join(envValue(env, "XDG_CONFIG_HOME") || join(callerHome(env), ".config"), "niwa/config.json");
+  copyFileSync(config, join(dir, "niwa.json")); chmodSync(join(dir, "niwa.json"), privateMode(true));
+  copyFileSync(p.keysFile, join(dir, "keys.txt")); chmodSync(join(dir, "keys.txt"), privateMode(true));
   const lot: Lot = { version: 1, item: p.item, origin: p.origin, repo, defaultBranch, base, commands: p.commands, createdAt: new Date().toISOString() };
   writeLot(dir, lot);
   return lot;
@@ -193,7 +196,7 @@ export async function ship(item: number, worktree: string, env: Env, itemJson?: 
   await pushClean(worktree, sha, branch, remote.startsWith("https:") ? `https://github.com/${owner}/${lot.repo}.git` : `git@github.com:${owner}/${lot.repo}.git`, env);
   const compare = `https://github.com/${owner}/${lot.repo}/compare/${lot.defaultBranch}...${branch}?expand=1`;
   // Draft PR with the owner's own gh auth, not the bot's read-only token; the compare URL is the fallback.
-  const { GH_TOKEN: _a, GITHUB_TOKEN: _b, ...ghEnv } = env;
+  const ghEnv: Env = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(?:GH_TOKEN|GITHUB_TOKEN)$/i.test(k)));
   const msg = MESSAGES[config.lang].ship;
   const pr = await execute(["gh", "pr", "create", "--draft", "-R", `${owner}/${lot.repo}`, "--head", branch, "--base", lot.defaultBranch,
     "--title", msg.title(item), "--body", msg.body(receipt.patch.sha256 ?? "n/a", item)], worktree, ghEnv, 60_000);

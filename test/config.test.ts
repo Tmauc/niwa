@@ -95,9 +95,9 @@ describe("config validation", () => {
   test("resolveTool prefers configured path and falls back to PATH", () => {
     const dir = tempDir(), bin = join(dir, "bin");
     mkdirSync(bin);
-    const fake = join(bin, "niwa");
-    writeFileSync(fake, "#!/bin/sh\nexit 0\n");
-    chmodSync(fake, 0o755);
+    const fake = join(bin, process.platform === "win32" ? "niwa.cmd" : "niwa");
+    writeFileSync(fake, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\nexit 0\n");
+    if (process.platform !== "win32") chmodSync(fake, 0o755);
     expect(resolveTool("niwa", "/explicit/niwa", { PATH: bin })).toBe("/explicit/niwa");
     expect(resolveTool("niwa", undefined, { PATH: bin })).toBe(fake);
     expect(() => resolveTool("ido", undefined, { PATH: bin })).toThrow("ido not found");

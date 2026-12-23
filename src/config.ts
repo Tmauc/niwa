@@ -1,8 +1,10 @@
 // Caller config: strictly validated, read only. teire never creates or edits it, and never reads it from a repository, lot, receipt or worker.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
-import type { Env } from "./process";
+import { posix, win32 } from "node:path";
+import { envValue, findOnPath, launcherCandidates, resolveLauncher, type Env } from "./process";
+
+export { envValue, findOnPath, launcherCandidates, resolveLauncher };
 
 export type Lang = "en" | "fr";
 
@@ -48,32 +50,45 @@ export function validateOwner(value: unknown, where = "owner"): string {
   return value;
 }
 
+function homeDir(env: Env, platform: NodeJS.Platform): string {
+  return envValue(env, "HOME", platform)
+    || (platform === "win32" ? envValue(env, "USERPROFILE", platform) : undefined)
+    || homedir();
+}
+
 /**
  * Resolves the caller config path: `TEIRE_CONFIG`, else `$XDG_CONFIG_HOME/teire/config.json` (~/.config by default).
  * A relative `TEIRE_CONFIG` is resolved against `TEIRE_CWD` (set by the launcher), else `process.cwd()`.
  */
-export function configPath(env: Env = process.env): { path: string; explicit: boolean } {
-  if (env.TEIRE_CONFIG !== undefined) {
-    if (env.TEIRE_CONFIG.trim() === "") throw new ConfigError("TEIRE_CONFIG: empty path");
-    return { path: resolve(env.TEIRE_CWD || process.cwd(), env.TEIRE_CONFIG), explicit: true };
+export function configPath(env: Env = process.env, platform: NodeJS.Platform = process.platform): { path: string; explicit: boolean } {
+  const p = platform === "win32" ? win32 : posix;
+  const explicitCfg = envValue(env, "TEIRE_CONFIG", platform);
+  if (explicitCfg !== undefined) {
+    if (explicitCfg.trim() === "") throw new ConfigError("TEIRE_CONFIG: empty path");
+    return { path: p.resolve(envValue(env, "TEIRE_CWD", platform) || process.cwd(), explicitCfg), explicit: true };
   }
-  const base = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
-  return { path: join(base, "teire", "config.json"), explicit: false };
+  const base = envValue(env, "XDG_CONFIG_HOME", platform) || p.join(homeDir(env, platform), ".config");
+  return { path: p.join(base, "teire", "config.json"), explicit: false };
 }
 
-function parseExecutablePath(value: unknown, where: string, env: Env): string {
+function parseExecutablePath(value: unknown, where: string, env: Env, platform: NodeJS.Platform): string {
+  const p = platform === "win32" ? win32 : posix;
   if (typeof value !== "string" || value.trim() === "") throw new ConfigError(`${where}: non-blank path expected`);
   if (value.includes("\0")) throw new ConfigError(`${where}: null byte refused`);
   // Refused before any normalization: join would turn ~/nope/.. into ~.
   if (value.split(/[\\/]/).some(s => s === "." || s === "..")) throw new ConfigError(`${where}: segment . or .. refused: ${value}`);
-  const home = env.HOME || homedir();
-  const expanded = value === "~" ? home : value.startsWith("~/") ? join(home, value.slice(2)) : value;
-  if (!isAbsolute(expanded)) throw new ConfigError(`${where}: absolute path or path starting with ~/ expected: ${value}`);
+  const home = homeDir(env, platform);
+  const expanded = value === "~"
+    ? home
+    : value.startsWith("~/") || (platform === "win32" && value.startsWith("~\\"))
+      ? p.join(home, value.slice(2))
+      : value;
+  if (!p.isAbsolute(expanded)) throw new ConfigError(`${where}: absolute path or path starting with ~/ expected: ${value}`);
   return expanded;
 }
 
 /** Strictly validates a parsed config object: unknown keys, missing owner and bad types throw ConfigError. */
-export function parseConfig(raw: unknown, env: Env = process.env): Config {
+export function parseConfig(raw: unknown, env: Env = process.env, platform: NodeJS.Platform = process.platform): Config {
   const fail = (where: string, what: string): never => {
     throw new ConfigError(`${where}: ${what}`);
   };
@@ -95,8 +110,8 @@ export function parseConfig(raw: unknown, env: Env = process.env): Config {
   }
 
   const config: Config = { owner, lang };
-  if (raw.niwa !== undefined) config.niwa = parseExecutablePath(raw.niwa, "niwa", env);
-  if (raw.ido !== undefined) config.ido = parseExecutablePath(raw.ido, "ido", env);
+  if (raw.niwa !== undefined) config.niwa = parseExecutablePath(raw.niwa, "niwa", env, platform);
+  if (raw.ido !== undefined) config.ido = parseExecutablePath(raw.ido, "ido", env, platform);
   if (raw.approvalCommand !== undefined) {
     const cmd = raw.approvalCommand;
     if (!Array.isArray(cmd) || cmd.length === 0) {
@@ -145,23 +160,16 @@ export function loadOptionalConfig(env: Env = process.env): { config: Config | n
   return { config: readConfigFile(path, env), file: path };
 }
 
-/** Finds an executable on `env.PATH`, or null. */
-export function findOnPath(name: string, env: Env = process.env): string | null {
-  const candidates = process.platform === "win32" && !/\.(?:exe|cmd|bat)$/i.test(name) ? [name, `${name}.cmd`, `${name}.exe`] : [name];
-  for (const dir of (env.PATH ?? "").split(delimiter)) {
-    if (!dir) continue;
-    for (const candidate of candidates) {
-      const full = join(dir, candidate);
-      if (existsSync(full)) return full;
-    }
-  }
-  return null;
-}
-
 /** Resolves a companion launcher (`niwa` or `ido`) from the caller config or PATH. */
-export function resolveTool(name: "niwa" | "ido", configured: string | undefined, env: Env = process.env): string {
-  if (configured) return configured;
-  const found = findOnPath(name, env);
+export function resolveTool(
+  name: "niwa" | "ido",
+  configured: string | undefined,
+  env: Env = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (p: string) => boolean = existsSync,
+): string {
+  if (configured) return resolveLauncher(configured, platform, exists);
+  const found = findOnPath(name, env, platform, exists);
   if (found) return found;
   throw new ConfigError(`${name} not found: set "${name}" in the teire config or add it to PATH`);
 }

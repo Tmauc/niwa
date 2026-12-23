@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { findApproval, ownerRepo, ship } from "../src/ship";
-import { HAS_NIWA, TEST_NIWA, TEST_OWNER, writeTeireConfig } from "./config-fixture";
-import type { Env } from "../src/process";
+import { HAS_NIWA, TEST_NIWA, TEST_OWNER, spawnToolSync, writeFakeGit, writeFakeTool, writeTeireConfig } from "./config-fixture";
+import { nullDevice, type Env } from "../src/process";
 
 const SHA7 = "abc1234", SINCE = "2026-12-14T10:00:00.000Z";
 const dirs: string[] = [];
@@ -60,9 +60,10 @@ test.skipIf(!HAS_NIWA)("ship reads approval events through the configured approv
   const root = mkdtempSync(join(tmpdir(), "teire-ship-cmd-")); dirs.push(root);
   const repo = join(root, "repo"), dir = join(root, "state/teire/item-9"), bin = join(root, "bin"), home = join(root, "home");
   for (const d of [repo, dir, bin, home, join(root, "tmp")]) mkdirSync(d, { recursive: true });
-  const env: Env = { PATH: `${bin}:${process.env.PATH}`, HOME: home, TMPDIR: join(root, "tmp"), LANG: "C", XDG_STATE_HOME: join(root, "state"), NIWA_CONFIG: join(root, "niwa.json") };
+  const env: Env = { PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: home, TMPDIR: join(root, "tmp"), LANG: "C", XDG_STATE_HOME: join(root, "state"), NIWA_CONFIG: join(root, "niwa.json") };
+  const devNull = nullDevice();
   const git = (...args: string[]) => {
-    const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { cwd: repo, env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
+    const r = spawnSync("git", ["-c", `core.hooksPath=${devNull}`, "-c", "commit.gpgsign=false", ...args], { cwd: repo, env: { ...env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
     if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`);
     return r.stdout.trim();
   };
@@ -77,9 +78,9 @@ test.skipIf(!HAS_NIWA)("ship reads approval events through the configured approv
   git("add", "-A"); git("commit", "-qm", "fix");
   const candidate = git("rev-parse", "HEAD");
   writeFileSync(join(root, "niwa.json"), "{}"); writeFileSync(join(dir, "niwa.json"), "{}");
-  const bscan = spawnSync(TEST_NIWA, ["check", "K001", "--repo", repo, "--json"], { env: env as Record<string, string>, encoding: "utf8" });
+  const bscan = spawnToolSync([TEST_NIWA, "check", "K001", "--repo", repo, "--json"], { env });
   git("worktree", "add", "--detach", join(root, "bw"), base);
-  const ascan = spawnSync(TEST_NIWA, ["check", "K001", "--repo", join(root, "bw"), "--json"], { env: env as Record<string, string>, encoding: "utf8" });
+  const ascan = spawnToolSync([TEST_NIWA, "check", "K001", "--repo", join(root, "bw"), "--json"], { env });
   git("worktree", "remove", "--force", join(root, "bw"));
   const beforeKeys = (JSON.parse(ascan.stdout) as { findings: { key: string }[] }[]).flatMap(r => r.findings.map(f => f.key));
   const afterKeys = new Set((JSON.parse(bscan.stdout) as { findings: { key: string }[] }[]).flatMap(r => r.findings.map(f => f.key)));
@@ -91,13 +92,14 @@ test.skipIf(!HAS_NIWA)("ship reads approval events through the configured approv
     version: 1, item: 9, origin: repo, repo: "demo", defaultBranch: "main", base, commands: [],
     createdAt: verifiedAt, fix: { commit: candidate, left: [] }, verified: { candidate, at: verifiedAt },
   }));
-  const approval = join(bin, "approval");
   const log = join(root, "calls.log");
-  writeFileSync(approval, `#!/bin/sh\necho "$@" >> ${log}\nprintf '%s' '{"events":[{"kind":"commented","actor":{"kind":"owner"},"data":{"text":"push ${candidate.slice(0, 7)}"},"at":${Date.parse("2026-12-23T00:05:00.000Z")}}]}'\n`);
-  chmodSync(approval, 0o755);
-  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" push "*) exit 0;; esac\nexec ${Bun.which("git")} "$@"\n`);
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "https://github.com/${TEST_OWNER}/demo/pull/42"\n`);
-  chmodSync(join(bin, "git"), 0o755); chmodSync(join(bin, "gh"), 0o755);
+  const approval = writeFakeTool(bin, "approval", `
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");
+process.stdout.write(${JSON.stringify(JSON.stringify({ events: [{ kind: "commented", actor: { kind: "owner" }, data: { text: `push ${candidate.slice(0, 7)}` }, at: Date.parse("2026-12-23T00:05:00.000Z") }] }))});
+`);
+  writeFakeGit(bin);
+  writeFakeTool(bin, "gh", `console.log(${JSON.stringify(`https://github.com/${TEST_OWNER}/demo/pull/42`)});\n`);
   env.TEIRE_CONFIG = writeTeireConfig(root, { approvalCommand: [approval, "--id", "{item}", "--json"] });
   const shipped = await ship(9, repo, env);
   expect(shipped.branch).toBe("teire/item-9");

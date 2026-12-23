@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hasSecretPattern, redact } from "../src/process";
+import { hasSecretPattern, nullDevice, redact } from "../src/process";
 import { githubAuthEnv } from "../src/pr";
 import { fakeGithubToken } from "./config-fixture";
 
@@ -29,7 +29,7 @@ test("githubAuthEnv strips tracing and global git config while keeping GH_TOKEN 
   });
   expect(env.GIT_TRACE).toBeUndefined();
   expect(env.GIT_TRACE_CURL).toBeUndefined();
-  expect(env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+  expect(env.GIT_CONFIG_GLOBAL).toBe(nullDevice());
   expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
   expect(env.GH_TOKEN).toBeUndefined();
   expect(env.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraheader");

@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "./config";
-import { buildLinuxSandboxArgv, execute, findBwrap, redact, reducedEnv, SAFE_GIT, safeGitEnv, safeGitOptions, type Env } from "./process";
+import { buildLinuxSandboxArgv, envValue, execute, findBwrap, nullDevice, privateMode, redact, reducedEnv, SAFE_GIT, safeGitEnv, safeGitOptions, type Env } from "./process";
 import { startRegistryProxy, type ProxyOptions } from "./proxy";
 import { ownerRepo } from "./ship";
 
@@ -45,6 +45,13 @@ export interface Sandbox {
   close: () => void;
 }
 
+/** Reason a network-isolated PR sandbox cannot start here, or null when Linux bwrap is present. */
+export function sandboxBlockReason(env: Env, platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== "linux") return "network isolation is only implemented on Linux: the PR's code never runs with the host network";
+  if (!findBwrap(env)) return "bubblewrap (bwrap) is not installed: the PR's code never runs unsandboxed";
+  return null;
+}
+
 /** Creates the isolated HOME/TMPDIR, registry proxy socket and bwrap prefix shared by pr-check and bump. */
 export async function createSandbox(params: {
   parent: string; writable: string[]; env: Env; secrets?: string[]; proxyOptions?: ProxyOptions;
@@ -61,9 +68,9 @@ export async function createSandbox(params: {
     UV_CACHE_DIR: join(cache, "uv"), BUN_INSTALL_CACHE_DIR: join(cache, "bun"),
   };
   const homes = [...new Set([params.env.HOME, homedir()].filter((h): h is string => Boolean(h)))];
-  const bwrap = process.platform === "linux" ? findBwrap(params.env) : null;
-  if (process.platform !== "linux") return { prefix: [], runEnv, runHome, runTmp, blocked: "network isolation is only implemented on Linux: the PR's code never runs with the host network", close: () => {} };
-  if (!bwrap) return { prefix: [], runEnv, runHome, runTmp, blocked: "bubblewrap (bwrap) is not installed: the PR's code never runs unsandboxed", close: () => {} };
+  const blockReason = sandboxBlockReason(params.env);
+  if (blockReason) return { prefix: [], runEnv, runHome, runTmp, blocked: blockReason, close: () => {} };
+  const bwrap = findBwrap(params.env)!;
   const socket = join(params.parent, "proxy.sock");
   const proxy = await startRegistryProxy(socket, params.proxyOptions);
   const prefix = prSandboxArgv({ bwrap, homes, writable: [...params.writable, runHome, runTmp], socket, gits: await throwawayGit(params.parent, params.writable, params.env) });
@@ -112,12 +119,13 @@ export function prSandboxArgv(params: { bwrap: string; homes: string[]; writable
  * git environment that authenticates github.com with GH_TOKEN through GIT_CONFIG_* variables, so the
  * token never appears in a URL, an argument list or a log. Without GH_TOKEN, only public repos work.
  */
-export function githubAuthEnv(env: Env): Env {
-  const out: Env = { ...reducedEnv(env), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
-  if (env.GH_TOKEN) Object.assign(out, {
+export function githubAuthEnv(env: Env, platform: NodeJS.Platform = process.platform): Env {
+  const out: Env = { ...reducedEnv(env, platform), GIT_CONFIG_GLOBAL: nullDevice(platform), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+  const ghToken = envValue(env, "GH_TOKEN", platform);
+  if (ghToken) Object.assign(out, {
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${env.GH_TOKEN}`).toString("base64")}`,
+    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${ghToken}`).toString("base64")}`,
   });
   return out;
 }
@@ -129,6 +137,14 @@ export function githubAuthEnv(env: Env): Env {
 export async function prCheck(p: { origin?: string; repo?: string; pr: number; commands: string[]; out: string; timeoutMs: number }, env: Env): Promise<PrReceipt> {
   const { config } = loadConfig(env);
   const owner = config.owner;
+  const earlyBlock = sandboxBlockReason(env);
+  if (earlyBlock) {
+    const repo = p.repo ? (/^[A-Za-z0-9._-]+$/.test(p.repo) ? p.repo : null) : null;
+    if (p.repo && !repo) throw new Error("--repo must be one of the owner's repository names");
+    const receipt: PrReceipt = { version: 1, repo: repo ?? p.origin?.split(/[\\/]/).filter(Boolean).pop() ?? "", pr: p.pr, head: "", checkedAt: new Date().toISOString(), verdict: "blocked", steps: [], blocked: earlyBlock };
+    writeFileSync(p.out, JSON.stringify(receipt, null, 2) + "\n", { mode: privateMode(false) });
+    return receipt;
+  }
   const secrets = env.GH_TOKEN ? [env.GH_TOKEN, Buffer.from(`x-access-token:${env.GH_TOKEN}`).toString("base64")] : [];
   const localGitEnv = safeGitEnv(env);
   let gitOptions: string[] = [...SAFE_GIT];
@@ -188,6 +204,6 @@ export async function prCheck(p: { origin?: string; repo?: string; pr: number; c
   }
   const verdict = blocked ? "blocked" : steps.length === 0 ? "no-check" : steps.every(s => s.exit === 0) ? "pass" : "fail";
   const receipt: PrReceipt = { version: 1, repo: repo!, pr: p.pr, head: head!, checkedAt: new Date().toISOString(), verdict, steps, ...(blocked ? { blocked } : {}) };
-  writeFileSync(p.out, JSON.stringify(receipt, null, 2) + "\n", { mode: 0o600 });
+  writeFileSync(p.out, JSON.stringify(receipt, null, 2) + "\n", { mode: privateMode(false) });
   return receipt;
 }

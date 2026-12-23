@@ -3,9 +3,9 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { execute, type Env } from "../src/process";
+import { execute, nullDevice, resolveLauncher, type Env } from "../src/process";
 import type { Fixed } from "../src/fix";
-import { HAS_NIWA, TEST_NIWA, TEST_OWNER, writeTeireConfig } from "./config-fixture";
+import { HAS_NIWA, TEST_NIWA, TEST_OWNER, spawnToolSync, writeTeireConfig } from "./config-fixture";
 
 const ROOT = resolve(import.meta.dir, "..");
 const NIWA = TEST_NIWA;
@@ -19,8 +19,9 @@ function lot(rules: string[], options: { before?: (repo: string, git: (...a: str
   const repo = join(root, "repo"), dir = join(root, "state/teire/item-7"), home = join(root, "home");
   for (const d of [repo, dir, home, join(root, "tmp")]) mkdirSync(d, { recursive: true });
   const env: Env = { PATH: process.env.PATH, HOME: home, TMPDIR: join(root, "tmp"), LANG: "C", XDG_STATE_HOME: join(root, "state"), NIWA_CONFIG: join(root, "niwa.json"), TEIRE_CONFIG: writeTeireConfig(root) };
+  const devNull = nullDevice();
   const git = (...args: string[]) => {
-    const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { cwd: repo, env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
+    const r = spawnSync("git", ["-c", `core.hooksPath=${devNull}`, "-c", "commit.gpgsign=false", ...args], { cwd: repo, env: { ...env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
     if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`);
     return r.stdout.trim();
   };
@@ -32,12 +33,13 @@ function lot(rules: string[], options: { before?: (repo: string, git: (...a: str
   options.before?.(repo, git);
   git("add", "-A"); git("commit", "-qm", "Fixture");
   writeFileSync(join(root, "niwa.json"), "{}"); writeFileSync(join(dir, "niwa.json"), "{}");
-  const scan = spawnSync(NIWA, ["check", "K001", "--repo", repo, "--json"], { env: env as Record<string, string>, encoding: "utf8" });
+  const scan = spawnToolSync([NIWA, "check", "K001", "--repo", repo, "--json"], { env });
   const present = (JSON.parse(scan.stdout) as { findings: { key: string }[] }[]).flatMap(r => r.findings.map(f => f.key));
   const keys = present.filter(k => rules.includes(k.split("|")[2]!));
   writeFileSync(join(dir, "keys.txt"), keys.join("\n") + "\n");
   writeFileSync(join(dir, "lot.json"), JSON.stringify({ version: 1, item: 7, origin: repo, repo: "demo", defaultBranch: "main", base: git("rev-parse", "HEAD"), commands: options.commands ?? [], createdAt: new Date().toISOString() }));
-  const teire = (...args: string[]) => execute([join(ROOT, "teire"), ...args], ROOT, env, 60_000);
+  const teireLauncher = resolveLauncher(join(ROOT, "teire"));
+  const teire = (...args: string[]) => execute([teireLauncher, ...args], ROOT, env, 60_000);
   const fix = async () => { const r = await teire("fix", "--item", "7"); return { code: r.code, stderr: r.stderr, out: (r.stdout ? JSON.parse(r.stdout) : null) as Fixed }; };
   const untouched = () => { expect(git("worktree", "list", "--porcelain").match(/^worktree /gm)?.length).toBe(1); expect(git("branch", "--list", "teire/*")).toBe(""); expect(git("status", "--porcelain")).toBe(""); };
   return { root, repo, dir, git, keys, fix, teire, untouched };

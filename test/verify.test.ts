@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ID, KEY, SHA, HAS_NIWA, fixture, pinOk, reasons, cleanup } from "./verify-fixture";
+import { writeFakeTool } from "./config-fixture";
+import { ID, KEY, SHA, HAS_NIWA, HAS_SANDBOX, fixture, pinOk, reasons, cleanup } from "./verify-fixture";
 
 afterEach(cleanup);
 
-test.skipIf(!HAS_NIWA)("a verified pin passes with a receipt, tag check and cleanup", async () => {
+test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("a verified pin passes with a receipt, tag check and cleanup (requires Linux bwrap or macOS sandbox-exec)", async () => {
   const f = fixture(); f.workflow(`${SHA} # v4.2.2`); f.commit();
   const { receipt, code, patch } = await f.check(["--origin", f.repo, "--run", "printf 'checked\\n'"]);
   expect(code).toBe(0); expect(receipt.verdict).toBe("pass"); expect(receipt.identity).toBe(ID);
@@ -70,7 +71,7 @@ test.skipIf(!HAS_NIWA)("new findings fail even when the target disappears", asyn
   const { receipt, code } = await f.check(); expect(code).toBe(1); expect(reasons(receipt)).toContain("new-findings");
 }, 30_000);
 
-test.skipIf(!HAS_NIWA)("missing commands and timeouts are blocked, regular failures fail", async () => {
+test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("missing commands and timeouts are blocked, regular failures fail (requires Linux bwrap or macOS sandbox-exec)", async () => {
   const f = fixture(); f.workflow(pinOk); f.commit();
   const missing = await f.check(["--run", "teire-no-such-program"]); expect(missing.code).toBe(3); expect(reasons(missing.receipt)).toContain("command-unavailable");
   const failed = await f.check(["--run", "exit 4"]); expect(failed.code).toBe(1); expect(reasons(failed.receipt)).toContain("command-failed");
@@ -89,7 +90,7 @@ test.skipIf(!HAS_NIWA)("verification script edits are flagged from the committed
   const a = await f.check([], base); expect(a.code).toBe(1); expect(a.receipt.flags.some(x => x.code === "script-changed:test")).toBe(true);
 }, 30_000);
 
-test.skipIf(!HAS_NIWA)("commands cannot turn an ignored target into a correction", async () => {
+test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("commands cannot turn an ignored target into a correction (requires Linux bwrap or macOS sandbox-exec)", async () => {
   const f = fixture(); f.workflow(pinOk); f.commit();
   const actual = join(f.root, "actual.json");
   const command = `printf '%s' '{"ignore":[{"kata":"K001","reason":"changed during command"}]}' > '${actual}'`;
@@ -100,23 +101,23 @@ test.skipIf(!HAS_NIWA)("commands cannot turn an ignored target into a correction
   expect(reasons(a.receipt)).toContain("command-failed");
   expect(readFileSync(actual, "utf8")).toBe("{}");
   // Even if real config mutates outside the sandbox (e.g. during another step), final hash check fails.
-  writeFileSync(join(f.bin, "gh"), `#!/bin/sh
-if [ "$1" = "--version" ]; then echo 'gh version test'; exit 0; fi
-printf '%s' '{"ignore":[{"kata":"K001","reason":"changed mid-run"}]}' > '${actual}'
-case "$2" in
-  repos/actions/checkout/commits/${SHA}) echo '{"sha":"${SHA}"}' ;;
-  repos/actions/checkout/git/ref/tags/v4.2.2) echo '{"object":{"type":"commit","sha":"${SHA}"}}' ;;
-  *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
-esac
+  writeFakeTool(f.bin, "gh", `
+import { writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("gh version test"); process.exit(0); }
+writeFileSync(${JSON.stringify(actual)}, '{"ignore":[{"kata":"K001","reason":"changed mid-run"}]}');
+const ep = args[1] ?? "";
+if (ep === "repos/actions/checkout/commits/${SHA}") console.log('{"sha":"${SHA}"}');
+else if (ep === "repos/actions/checkout/git/ref/tags/v4.2.2") console.log('{"object":{"type":"commit","sha":"${SHA}"}}');
+else { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }
 `);
-  chmodSync(join(f.bin, "gh"), 0o755);
   writeFileSync(actual, "{}");
   const b = await f.check();
   expect(b.code).toBe(1);
   expect(reasons(b.receipt)).toContain("config-changed");
 }, 30_000);
 
-test.skipIf(!HAS_NIWA)("dirty and mutated candidates cannot receive a passing receipt", async () => {
+test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("dirty and mutated candidates cannot receive a passing receipt (requires Linux bwrap or macOS sandbox-exec)", async () => {
   const f = fixture(); f.workflow(pinOk); f.commit(); f.write("untracked.txt", "not committed");
   const a = await f.check(); expect(a.code).toBe(1); expect(reasons(a.receipt)).toContain("dirty-worktree");
   rmSync(join(f.repo, "untracked.txt"));

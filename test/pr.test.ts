@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createSandbox, githubAuthEnv, planCommands, prSandboxArgv } from "../src/pr";
+import { createSandbox, githubAuthEnv, planCommands, prCheck, prSandboxArgv } from "../src/pr";
 import { startRegistryProxy } from "../src/proxy";
 import { networkInterfaces, tmpdir } from "node:os";
 
@@ -40,8 +40,26 @@ describe("githubAuthEnv", () => {
 
 import { buildLinuxSandboxArgv, execute, findBwrap, reducedEnv } from "../src/process";
 import { createServer } from "node:net";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeTeireConfig } from "./config-fixture";
+
+test("prCheck returns blocked immediately without running git fetch when bwrap is absent", async () => {
+  const parent = mkdtempSync(join(tmpdir(), "teire-pr-nobwrap-"));
+  const out = join(parent, "receipt.json");
+  try {
+    const receipt = await prCheck(
+      { repo: "demo", pr: 1, commands: [], out, timeoutMs: 30_000 },
+      { PATH: parent, TEIRE_CONFIG: writeTeireConfig(parent) },
+    );
+    expect(receipt.verdict).toBe("blocked");
+    expect(receipt.blocked).toMatch(/bwrap|only implemented on Linux/);
+    expect(receipt.head).toBe("");
+    expect(JSON.parse(readFileSync(out, "utf8"))).toMatchObject({ verdict: "blocked", repo: "demo", pr: 1 });
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
 describe("buildLinuxSandboxArgv", () => {
   const argv = buildLinuxSandboxArgv({ homes: ["/srv/example-user"], writable: ["/tmp/x/repo"] });
   test("the real home becomes an empty tmpfs, before anything is bound back", () => {
@@ -61,8 +79,8 @@ describe("buildLinuxSandboxArgv", () => {
 
 describe("reducedEnv", () => {
   test("keeps Windows runtime vars and matches PATH case-insensitively while stripping secrets", () => {
-    const win = reducedEnv({ Path: "C:\\Windows\\System32", SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe", USERPROFILE: "C:\\Users\\me", GH_TOKEN: "secret" }, "win32");
-    expect(win).toEqual({ Path: "C:\\Windows\\System32", SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe", USERPROFILE: "C:\\Users\\me" });
+    const win = reducedEnv({ Path: "C:\\Windows\\System32", SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe", USERPROFILE: "C:\\Users\\me", APPDATA: "C:\\Users\\me\\AppData\\Roaming", LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local", GH_TOKEN: "secret" }, "win32");
+    expect(win).toEqual({ Path: "C:\\Windows\\System32", SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe", USERPROFILE: "C:\\Users\\me", APPDATA: "C:\\Users\\me\\AppData\\Roaming", LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" });
     const lin = reducedEnv({ PATH: "/usr/bin", HOME: "/home/me", SystemRoot: "C:\\Windows", GH_TOKEN: "secret" }, "linux");
     expect(lin).toEqual({ PATH: "/usr/bin", HOME: "/home/me" });
   });

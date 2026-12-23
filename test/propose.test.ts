@@ -4,9 +4,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { BumpReceipt } from "../src/bump";
-import { execute, type Env } from "../src/process";
+import { execute, reducedEnv, type Env } from "../src/process";
 import { describe as text, PROPOSAL_TITLE, propose } from "../src/propose";
-import { TEST_OWNER, writeTeireConfig } from "./config-fixture";
+import { TEST_OWNER, writeFakeGit, writeFakeTool, writeTeireConfig } from "./config-fixture";
 
 const folders: string[] = [];
 afterEach(() => { for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -35,11 +35,20 @@ function setup(gh: { visibility?: string; head?: string; open?: object[]; name?:
     prUrl: `https://github.com/${TEST_OWNER}/demo/pull/9`,
   };
   const writeShGh = () => {
-    const script = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
-    script("gh", `echo "gh token=$GH_TOKEN $*" >> ${log}\ncase "$*" in "repo view"*) echo '${JSON.stringify(fakeGh.info)}';; api*) echo ${fakeGh.head};; "pr list"*) echo '${JSON.stringify(fakeGh.open)}';; "pr create"*) echo ${fakeGh.prUrl};; *) exit 1;; esac`);
-    script("git", `case " $* " in *" push "*) echo "PUSH $*" >> ${log}; exit 0;; esac\nexec ${Bun.which("git")} "$@"`);
+    writeFakeTool(bin, "gh", `
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const joined = args.join(" ");
+appendFileSync(${JSON.stringify(log)}, "gh token=" + (process.env.GH_TOKEN ?? "") + " " + joined + "\\n");
+if (joined.startsWith("repo view")) console.log(${JSON.stringify(JSON.stringify(fakeGh.info))});
+else if (joined.startsWith("api")) console.log(${JSON.stringify(fakeGh.head)});
+else if (joined.startsWith("pr list")) console.log(${JSON.stringify(JSON.stringify(fakeGh.open))});
+else if (joined.startsWith("pr create")) console.log(${JSON.stringify(fakeGh.prUrl)});
+else process.exit(1);
+`);
+    writeFakeGit(bin, { logFile: log, pushPrefix: "PUSH " });
   };
-  if (process.platform !== "win32") writeShGh();
+  writeShGh();
   const seenGhEnvs: Env[] = [];
   const exec: typeof execute = (argv, cwd, cmdEnv, timeoutMs, limit) => {
     if (argv[0] === "gh") {
@@ -59,9 +68,10 @@ function setup(gh: { visibility?: string; head?: string; open?: object[]; name?:
     }
     return execute(argv, cwd, cmdEnv, timeoutMs, limit);
   };
-  const setGh = (next: Partial<FakeGh>) => { Object.assign(fakeGh, next); if (process.platform !== "win32") writeShGh(); };
-  const run = (receiptPath = file, runEnv = env) => propose(receiptPath, runEnv, process.platform === "win32" ? { exec } : undefined);
-  const env: Env = { PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: join(root, "home"), LANG: "C", GH_TOKEN: "read-only", TEIRE_CONFIG: writeTeireConfig(root) };
+  const setGh = (next: Partial<FakeGh>) => { Object.assign(fakeGh, next); writeShGh(); };
+  const run = (receiptPath = file, runEnv = env) => propose(receiptPath, runEnv);
+  const baseEnv = Object.fromEntries(Object.entries(reducedEnv(process.env)).filter(([k]) => !/^(?:PATH|HOME|LANG)$/i.test(k)));
+  const env: Env = { ...baseEnv, PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: join(root, "home"), LANG: "C", GH_TOKEN: "read-only", TEIRE_CONFIG: writeTeireConfig(root) };
   return { file, env, commit, log: () => readFileSync(log, "utf8"), receipt, setGh, run, exec, seenGhEnvs };
 }
 
@@ -147,18 +157,23 @@ test("propose strips GH_HOST, GH_ENTERPRISE_TOKEN and GIT_* before invoking gh a
     gh_token: "lower-token",
     git_config_global: "/evil/gitconfig",
   };
-  if (process.platform !== "win32") {
-    const bin = join(s.receipt.worktree!, "..", "bin2");
-    const envLog = join(s.receipt.worktree!, "..", "envlog");
-    mkdirSync(bin);
-    writeFileSync(envLog, "");
-    writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf 'HOST=%s ENT=%s GHENT=%s REPO=%s LOWER=%s GITC=%s\\n' "$GH_HOST" "$GH_ENTERPRISE_TOKEN" "$GITHUB_ENTERPRISE_TOKEN" "$GH_REPO" "$gh_token" "$git_config_global" >> ${envLog}\nexec ${join(s.receipt.worktree!, "..", "bin", "gh")} "$@"\n`);
-    chmodSync(join(bin, "gh"), 0o755);
-    await propose(s.file, { ...dirtyEnv, PATH: `${bin}${delimiter}${s.env.PATH}` });
-    const lines = readFileSync(envLog, "utf8").trim().split("\n");
-    expect(lines.length).toBeGreaterThan(0);
-    for (const line of lines) expect(line).toBe("HOST= ENT= GHENT= REPO= LOWER= GITC=");
-  }
+  const bin = join(s.receipt.worktree!, "..", "bin2");
+  const envLog = join(s.receipt.worktree!, "..", "envlog");
+  mkdirSync(bin);
+  writeFileSync(envLog, "");
+  const realFakeGh = join(s.receipt.worktree!, "..", "bin", "gh.ts");
+  writeFakeTool(bin, "gh", `
+import { appendFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const e = process.env;
+appendFileSync(${JSON.stringify(envLog)}, \`HOST=\${e.GH_HOST ?? ""} ENT=\${e.GH_ENTERPRISE_TOKEN ?? ""} GHENT=\${e.GITHUB_ENTERPRISE_TOKEN ?? ""} REPO=\${e.GH_REPO ?? ""} LOWER=\${e.gh_token ?? ""} GITC=\${e.git_config_global ?? ""}\\n\`);
+const r = spawnSync(process.execPath, ["--no-env-file", ${JSON.stringify(realFakeGh)}, ...process.argv.slice(2)], { stdio: "inherit" });
+process.exit(r.status ?? 1);
+`);
+  await propose(s.file, { ...dirtyEnv, PATH: `${bin}${delimiter}${s.env.PATH}` });
+  const lines = readFileSync(envLog, "utf8").trim().split(/\r?\n/);
+  expect(lines.length).toBeGreaterThan(0);
+  for (const line of lines) expect(line).toBe("HOST= ENT= GHENT= REPO= LOWER= GITC=");
   await propose(s.file, dirtyEnv, { exec: s.exec });
   expect(s.seenGhEnvs.length).toBeGreaterThan(0);
   for (const seen of s.seenGhEnvs) {

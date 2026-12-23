@@ -205,8 +205,24 @@ For a receipt with `major`, the draft PR title (`fix(deps)!: <pkg> <from> -> <to
 - `verify --run` supports Linux `bubblewrap` and macOS `sandbox-exec` (Seatbelt); it returns `blocked` if neither is available. Seatbelt is defense in depth, not a VM boundary, and cannot be nested inside an already-sandboxed process.
 - `daily` ignores any PR commit not authored by `dependabot[bot]` and never marks a PR ready if checks are unreadable, pending, failing, or missing.
 - `K004` (local working-tree checks) and `machine:` findings cannot be verified by `verify` and are explicitly blocked.
+- Without `gitleaks` on `PATH`, `niwa` marks `K003` as `skipped`, and `teire verify` fails closed with `blocked` (`scan-incomplete`, exit `3`).
 - `bump` supports `pnpm-lock.yaml`, `bun.lock`, and `package-lock.json` only.
-- On Windows, launchers (`teire.cmd`, `teire.ps1`) exist, but sandboxed execution is not implemented and CI only runs non-sandboxed tests where `niwa` is absent.
+- On Windows, launchers (`teire.cmd`, `teire.ps1`) exist, `.exe`/`.cmd`/`.bat` launchers are preferred over extensionless shell scripts (including `Path` casing and configured paths without extension), and recognized suite `.cmd` launchers (`niwa.cmd`, `ido.cmd`, `teire.cmd`) are invoked directly through Bun without `cmd.exe` (CVE-2024-27980). Arbitrary unrecognized `.cmd`/`.bat` launchers are refused rather than run through `cmd.exe`.
+
+### Windows command support
+
+| Command | On Windows | Notes |
+|---|---|---|
+| `--help`, config errors | Works | Uses `USERPROFILE` when `HOME` is unset; accepts Windows absolute paths and `~\...`. |
+| `daily` | Works | Verified on Windows 11 (exit `0`, report written). With `--github`, Dependabot PRs are read from GitHub, `pr-check` returns `blocked`, and PRs are reported as `check by hand` (never ready, never run unsandboxed). |
+| `prepare` | Works | Trusted local `git` + file copy only. |
+| `fix` | Works (without lot `--run`) | Verified by Windows 11 tests. Runs `niwa apply` and verifies the commit; if the lot defines `--run`, the check step returns `blocked`. |
+| `verify` / `check` (no `--run`) | Works | Verified by Windows 11 tests (except `K003`, which returns `blocked` / `scan-incomplete` if `gitleaks` is absent). |
+| `verify` / `check` (with `--run`) | **Blocked** (exit `3`) | Sandboxed execution is only implemented on Linux (`bwrap`) and macOS (`sandbox-exec`); commands never run unsandboxed. |
+| `ship` (no lot `--run`) | Works | Verified by Windows 11 tests, against a fake GitHub only; `approvalCommand` must be a native `.exe` or recognized Bun `.cmd` launcher. |
+| `propose` | Works | Verified by Windows 11 tests, against a fake GitHub only. A receipt from `bump` has to come from Linux. |
+| `pr-check` | **Blocked** (exit `3`) | Returns `blocked` immediately before any `git fetch` or network access (Linux `bwrap` only). |
+| `bump` | **Blocked** (exit `3`) | Same Linux-only network isolation requirement as `pr-check`. |
 
 ## License
 

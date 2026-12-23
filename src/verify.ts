@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, basename, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { buildMacSandboxProfile, execute, hasSecretPattern, redact, reducedEnv, type Env, type Execution, buildLinuxSandboxArgv, findBwrap, CREDENTIAL_HOME_PATHS } from "./process";
+import { buildMacSandboxProfile, envValue, execute, hasSecretPattern, nullDevice, privateMode, redact, reducedEnv, replaceFileSync, sandboxUnavailableMessage, type Env, type Execution, buildLinuxSandboxArgv, findBwrap, CREDENTIAL_HOME_PATHS } from "./process";
 import { auditWorkflows, isWorkflow } from "./workflow";
 
 export interface Options {
@@ -128,7 +128,9 @@ export async function verify(options: Options, environment: Env = process.env): 
   if (o.config && inside(o.worktree, realpathSync(o.config))) throw new Error("The frozen config must be outside the candidate worktree");
   for (const path of [o.out, `${o.out}.patch`]) if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new Error("Output symlinks are refused");
   const env = reducedEnv(environment);
-  const actualConfig = environment.NIWA_CONFIG ? resolve(o.cwd, environment.NIWA_CONFIG) : join(environment.XDG_CONFIG_HOME || join(environment.HOME || homedir(), ".config"), "niwa/config.json");
+  const niwaCfg = envValue(environment, "NIWA_CONFIG");
+  const home = envValue(environment, "HOME") || (process.platform === "win32" ? envValue(environment, "USERPROFILE") : undefined) || homedir();
+  const actualConfig = niwaCfg ? resolve(o.cwd, niwaCfg) : join(envValue(environment, "XDG_CONFIG_HOME") || join(home, ".config"), "niwa/config.json");
   const actualBytes = existsSync(actualConfig) ? readFileSync(actualConfig) : null;
   const frozenBytes = o.config ? readFileSync(o.config) : actualBytes;
   const receipt: Receipt = {
@@ -156,8 +158,9 @@ export async function verify(options: Options, environment: Env = process.env): 
     record(phase, argv, cwd, r, accepted);
     return r;
   };
-  const gitEnv = { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
-  const gitOptions = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "core.attributesFile=/dev/null", "-c", "diff.external=", "-c", "protocol.allow=never",
+  const devNull = nullDevice();
+  const gitEnv = { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull, GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
+  const gitOptions = ["--no-optional-locks", "--literal-pathspecs", "-c", `core.hooksPath=${devNull}`, "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", `core.attributesFile=${devNull}`, "-c", "diff.external=", "-c", "protocol.allow=never",
     // A worker can write core.sparseCheckout and info/sparse-checkout in the shared Git dir to hide files from the scan.
     "-c", "core.sparseCheckout=false", "-c", "core.sparseCheckoutCone=false"];
   const git = async (args: string[], cwd = o.worktree, accepted = [0]) => run("git", ["git", ...gitOptions, ...args], cwd, gitEnv, accepted);
@@ -197,7 +200,7 @@ export async function verify(options: Options, environment: Env = process.env): 
       stop("config-changed", "The real Niwa config differs from the frozen config");
     }
     receipt.versions.git = (await run("version", ["git", "--version"])).stdout.trim() || null;
-    receipt.versions.gh = (await run("version", ["gh", "--version"])).stdout.split("\n")[0] || null;
+    receipt.versions.gh = (await run("version", ["gh", "--version"])).stdout.split(/\r?\n/)[0] || null;
     receipt.versions.niwa.launcherSha256 = fileHash(o.niwa);
     const niwaDir = existsSync(o.niwa) ? dirname(realpathSync(o.niwa)) : dirname(o.niwa);
     try { receipt.versions.niwa.version = JSON.parse(readFileSync(join(niwaDir, "package.json"), "utf8")).version ?? null; } catch { /* A custom CLI need not be a Bun package. */ }
@@ -231,10 +234,10 @@ export async function verify(options: Options, environment: Env = process.env): 
     // Disable repository-defined checkout filters (including include.path) as well as global configs and hooks.
     const filters = await git(["config", "--local", "--includes", "--name-only", "--get-regexp", "^filter\\..*\\.(smudge|clean|process|required)$"], o.worktree, [0, 1]);
     if (![0, 1].includes(filters.code ?? -1)) stop("git-unavailable", "Cannot inspect checkout filters", "blocked");
-    for (const name of filters.stdout.trim().split("\n").filter(Boolean)) gitOptions.push("-c", `${name}=${name.toLowerCase().endsWith(".required") ? "false" : ""}`);
+    for (const name of filters.stdout.trim().split(/\r?\n/).filter(Boolean)) gitOptions.push("-c", `${name}=${name.toLowerCase().endsWith(".required") ? "false" : ""}`);
     temporary = mkdtempSync(join(tmpdir(), "teire-verify-"));
     frozenCopy = join(temporary, "niwa.json");
-    writeFileSync(frozenCopy, frozenBytes ?? "{}", { mode: 0o400 });
+    writeFileSync(frozenCopy, frozenBytes ?? "{}", { mode: privateMode(true) });
     const basePath = join(temporary, "base");
     await mustGit(["worktree", "add", "--detach", basePath, receipt.base]);
     baseTree = basePath;
@@ -244,7 +247,7 @@ export async function verify(options: Options, environment: Env = process.env): 
     candidateGitFile = readFileSync(join(candidatePath, ".git"), "utf8");
     for (const tree of [basePath, candidatePath]) {
       const entries = await mustGit(["ls-files", "-v"], tree);
-      if (entries.split("\n").some(line => /^[Ss] /.test(line))) stop("partial-checkout", "A scanned tree has skip-worktree entries: every tracked file must be checked out");
+      if (entries.split(/\r?\n/).some(line => /^[Ss] /.test(line))) stop("partial-checkout", "A scanned tree has skip-worktree entries: every tracked file must be checked out");
     }
 
     const scan = async (directory: string, phase: string): Promise<ScanResult[]> => {
@@ -401,8 +404,8 @@ export async function verify(options: Options, environment: Env = process.env): 
           let linuxPrefix: string[] | undefined;
           const useMacSandbox = process.platform === "darwin";
           if (!useMacSandbox) {
-            const bwrap = findBwrap(environment);
-            if (!bwrap) add("sandbox-unavailable", "bubblewrap (bwrap) is not installed: commands never run unsandboxed", "blocked");
+            const bwrap = process.platform === "linux" ? findBwrap(environment) : null;
+            if (!bwrap) add("sandbox-unavailable", sandboxUnavailableMessage(), "blocked");
             else {
               const homes = [...new Set([environment.HOME, homedir()].filter((h): h is string => Boolean(h)))];
               linuxPrefix = buildLinuxSandboxArgv({ homes, writable: [candidateTree, runHome, runTmp] });
@@ -494,8 +497,8 @@ export async function verify(options: Options, environment: Env = process.env): 
   // Atomic files, private permissions; the receipt is published after its patch.
   const atomic = (path: string, text: string) => {
     const temporaryFile = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporaryFile, text, { mode: 0o600, flag: "wx" });
-    try { renameSync(temporaryFile, path); } finally { rmSync(temporaryFile, { force: true }); }
+    writeFileSync(temporaryFile, text, { mode: privateMode(false), flag: "wx" });
+    try { replaceFileSync(temporaryFile, path); } finally { rmSync(temporaryFile, { force: true }); }
   };
   atomic(`${o.out}.patch`, patch);
   const serialized = JSON.stringify(receipt, (_key, value: unknown) => typeof value === "string" ? redact(value, secrets) : value, 2) + "\n";

@@ -2,10 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join } from "node:path";
 import { pushClean, ship } from "../src/ship";
-import type { Env } from "../src/process";
-import { HAS_NIWA, TEST_NIWA, TEST_OWNER, writeTeireConfig } from "./config-fixture";
+import { nullDevice, type Env } from "../src/process";
+import { HAS_NIWA, TEST_NIWA, TEST_OWNER, spawnToolSync, writeFakeGit, writeFakeTool, writeTeireConfig } from "./config-fixture";
 
 const NIWA = TEST_NIWA;
 const folders: string[] = [];
@@ -16,8 +16,9 @@ function setupLot(beforePush?: (repo: string, git: (...a: string[]) => string) =
   const repo = join(root, "repo"), dir = join(root, "state/teire/item-7"), home = join(root, "home");
   for (const d of [repo, dir, home, join(root, "tmp")]) mkdirSync(d, { recursive: true });
   const env: Env = { PATH: process.env.PATH, HOME: home, TMPDIR: join(root, "tmp"), LANG: "C", XDG_STATE_HOME: join(root, "state"), NIWA_CONFIG: join(root, "niwa.json"), TEIRE_CONFIG: writeTeireConfig(root) };
+  const devNull = nullDevice();
   const git = (...args: string[]) => {
-    const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { cwd: repo, env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
+    const r = spawnSync("git", ["-c", `core.hooksPath=${devNull}`, "-c", "commit.gpgsign=false", ...args], { cwd: repo, env: { ...env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
     if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`);
     return r.stdout.trim();
   };
@@ -33,10 +34,10 @@ function setupLot(beforePush?: (repo: string, git: (...a: string[]) => string) =
   const candidate = git("rev-parse", "HEAD");
   beforePush?.(repo, git);
   writeFileSync(join(root, "niwa.json"), "{}"); writeFileSync(join(dir, "niwa.json"), "{}");
-  const scan = spawnSync(NIWA, ["check", "K001", "--repo", repo, "--json"], { env: env as Record<string, string>, encoding: "utf8" });
+  const scan = spawnToolSync([NIWA, "check", "K001", "--repo", repo, "--json"], { env });
   const baseKeys = spawnSync("git", ["worktree", "add", "--detach", join(root, "bw"), base], { cwd: repo });
   if (baseKeys.status !== 0) throw new Error("worktree");
-  const bscan = spawnSync(NIWA, ["check", "K001", "--repo", join(root, "bw"), "--json"], { env: env as Record<string, string>, encoding: "utf8" });
+  const bscan = spawnToolSync([NIWA, "check", "K001", "--repo", join(root, "bw"), "--json"], { env });
   const present = (JSON.parse(bscan.stdout) as { findings: { key: string }[] }[]).flatMap(r => r.findings.map(f => f.key));
   const after = new Set((JSON.parse(scan.stdout) as { findings: { key: string }[] }[]).flatMap(r => r.findings.map(f => f.key)));
   const resolved = present.filter(k => !after.has(k));
@@ -55,10 +56,9 @@ function setupLot(beforePush?: (repo: string, git: (...a: string[]) => string) =
 /** The real git, except that a push is noted instead of made: these tests never reach the network. */
 function notePushes(s: ReturnType<typeof setupLot>): () => string {
   const bin = join(s.root, "bin"), log = join(s.root, "pushes"); mkdirSync(bin); writeFileSync(log, "");
-  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" push "*) echo "$PWD $*" >> ${log}; exit 0;; esac\nexec ${Bun.which("git")} "$@"\n`);
-  writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n");
-  for (const f of ["git", "gh"]) chmodSync(join(bin, f), 0o755);
-  s.env.PATH = `${bin}:${s.env.PATH}`;
+  writeFakeGit(bin, { logFile: log });
+  writeFakeTool(bin, "gh", "process.exit(1);\n");
+  s.env.PATH = `${bin}${delimiter}${s.env.PATH}`;
   return () => readFileSync(log, "utf8");
 }
 
@@ -79,7 +79,7 @@ test.skipIf(!HAS_NIWA)("a push that git redirects would be seen: the clean repos
   await pushClean(s.repo, s.candidate, "teire/item-7", target, s.env);
   expect(spawnSync("git", ["-C", target, "rev-parse", "teire/item-7"], { encoding: "utf8" }).stdout.trim()).toBe(s.candidate);
   expect(existsSync(join(s.root, "ran"))).toBe(false);
-  expect(pushClean(s.repo, "a".repeat(40), "x", target, s.env)).rejects.toThrow("HEAD moved");
+  await expect(pushClean(s.repo, "a".repeat(40), "x", target, s.env)).rejects.toThrow("HEAD moved");
 }, 60_000);
 
 test("pushClean ignores inherited GIT_CONFIG_* variables and rejects unsafe refs", async () => {
@@ -87,7 +87,8 @@ test("pushClean ignores inherited GIT_CONFIG_* variables and rejects unsafe refs
   const repo = join(root, "repo"), target = join(root, "target.git"), evil = join(root, "evil.git");
   for (const d of [repo, target, evil]) mkdirSync(d);
   const git = (cwd: string, ...args: string[]) => {
-    const r = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", ...args], { cwd, env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
+    const devNull = nullDevice();
+    const r = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", ...args], { cwd, env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
     if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`);
     return r.stdout.trim();
   };
@@ -114,7 +115,7 @@ test("pushClean ignores inherited GIT_CONFIG_* variables and rejects unsafe refs
   await expect(pushClean(repo, "main", "teire/x", target, env)).rejects.toThrow("invalid commit");
 });
 
-test.skipIf(!HAS_NIWA)("the item shown is kept private", async () => {
+test.skipIf(!HAS_NIWA || process.platform === "win32")("the item shown is kept private (POSIX mode 0600; NTFS does not enforce POSIX mode bits)", async () => {
   const s = setupLot(); notePushes(s);
   await ship(7, s.repo, s.env, s.itemJson);
   const file = readdirSync(s.dir).find(f => f.startsWith("item-"))!;

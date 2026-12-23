@@ -1,12 +1,12 @@
 // The daily run, whole: what used to be a page of instructions a language model had to follow. Reads, checks and
 // writes only its own state; proposes, never fixes, pushes, merges or comments. A step that fails is named in
 // `missing` and the run goes on: a partial result is said to be partial, never passed off as complete.
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { findOnPath, loadConfig, resolveTool, type Lang } from "./config";
+import { envValue, findOnPath, loadConfig, resolveTool, type Lang } from "./config";
 import { prCheck, type PrReceipt } from "./pr";
-import { execute, redact, reducedEnv, type Env } from "./process";
+import { execute, privateMode, redact, reducedEnv, replaceFileSync, type Env } from "./process";
 import { PROPOSAL_TITLE } from "./propose";
 import { stateDir } from "./ship";
 import { formatCount, MESSAGES } from "./text";
@@ -59,7 +59,7 @@ function isStaleLock(file: string): boolean {
   const st = statSync(file, { throwIfNoEntry: false });
   if (!st || Date.now() - st.mtimeMs <= 3 * 3600_000) return false;
   try {
-    const first = readFileSync(file, "utf8").split("\n")[0]?.trim() ?? "";
+    const first = readFileSync(file, "utf8").split(/\r?\n/)[0]?.trim() ?? "";
     const pid = /^\d+$/.test(first) ? Number(first) : NaN;
     return !Number.isInteger(pid) || pid <= 0 || !isAlive(pid);
   } catch { return false; }
@@ -70,14 +70,14 @@ function lock(dir: string): () => void {
   if (isStaleLock(file)) {
     let recFd: number | undefined;
     try {
-      recFd = openSync(recover, "wx", 0o600);
+      recFd = openSync(recover, "wx", privateMode(false));
       if (isStaleLock(file)) rmSync(file, { force: true });
     } catch { /* Another run is recovering or holding the lock. */ } finally {
       if (recFd !== undefined) { closeSync(recFd); rmSync(recover, { force: true }); }
     }
   }
   let fd: number;
-  try { fd = openSync(file, "wx", 0o600); } catch { throw new Error(`another daily run is in progress (${file})`); }
+  try { fd = openSync(file, "wx", privateMode(false)); } catch { throw new Error(`another daily run is in progress (${file})`); }
   try { writeFileSync(fd, token); } finally { closeSync(fd); }
   let released = false;
   const unlock = () => {
@@ -100,12 +100,19 @@ export async function daily(o: Options, env: Env, checkPr: typeof prCheck = prCh
   process.on("SIGINT", onSigint);
   process.on("SIGTERM", onSigterm);
   try {
-    const missing: string[] = [], secrets = [env.GH_TOKEN ?? ""].filter(Boolean);
+    const ghToken = envValue(env, "GH_TOKEN");
+    const missing: string[] = [], secrets = [ghToken ?? ""].filter(Boolean);
     const say = (text: string) => redact(text, secrets).trim().replace(/\s+/g, " ").slice(-300);
-    const save = (name: string, content: string) => { const file = join(dir, name); writeFileSync(`${file}.new`, content, { mode: 0o600 }); renameSync(`${file}.new`, file); return file; };
+    const save = (name: string, content: string) => {
+      const file = join(dir, name), tmp = `${file}.new`;
+      writeFileSync(tmp, content, { mode: privateMode(false) });
+      try { replaceFileSync(tmp, file); } finally { rmSync(tmp, { force: true }); }
+      return file;
+    };
     // niwa and ido find their config and state like in a terminal; only what talks to GitHub gets the token.
-    const local: Env = { ...reducedEnv(env), ...Object.fromEntries(Object.entries(env).filter(([k]) => /^(?:XDG_|NIWA_CONFIG$|USERPROFILE$|SystemRoot$)/.test(k))) };
-    const online: Env = env.GH_TOKEN ? { ...local, GH_TOKEN: env.GH_TOKEN } : local;
+    const extraRe = process.platform === "win32" ? /^(?:XDG_|NIWA_CONFIG$)/i : /^(?:XDG_|NIWA_CONFIG$|USERPROFILE$|SystemRoot$)/;
+    const local: Env = { ...reducedEnv(env), ...Object.fromEntries(Object.entries(env).filter(([k]) => extraRe.test(k))) };
+    const online: Env = ghToken ? { ...local, GH_TOKEN: ghToken } : local;
 
     // Every machine has editors; only one follows GitHub. Without ido, niwa itself says what it could not check.
     const ido = o.github || config.ido || findOnPath("ido", env) ? resolveTool("ido", config.ido, env) : null;
@@ -142,7 +149,7 @@ export async function daily(o: Options, env: Env, checkPr: typeof prCheck = prCh
     rmSync(lots, { recursive: true, force: true }); mkdirSync(lots, { mode: 0o700 });
     const list = await execute([niwa, "list"], dir, local, 60_000);
     if (list.code !== 0 || list.truncated) missing.push(m.missing.niwaList(list.truncated ? m.missing.truncated : say(list.stderr) || m.missing.code(list.code === null ? m.missing.noCode : String(list.code))));
-    const fixable = list.code === 0 && !list.truncated ? list.stdout.split("\n").filter(l => l.includes("(niwa apply:")).map(l => l.slice(0, 4)) : [];
+    const fixable = list.code === 0 && !list.truncated ? list.stdout.split(/\r?\n/).filter(l => l.includes("(niwa apply:")).map(l => l.slice(0, 4)) : [];
     const ownerPrefix = `github.com/${owner.toLowerCase()}/`;
     const ready = [...Map.groupBy(all.filter(f => {
       if (!fixable.includes(f.kata) || !f.identity) return false;

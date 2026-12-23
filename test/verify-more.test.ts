@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { redact } from "../src/process";
 import { parse } from "../src/index";
-import { ID, KEY, SHA, TOKEN, HAS_NIWA, fixture, k003, pinOk, reasons, wf, cleanup } from "./verify-fixture";
+import { writeFakeTool } from "./config-fixture";
+import { ID, KEY, SHA, TOKEN, HAS_NIWA, HAS_SANDBOX, HAS_GITLEAKS, fixture, k003, pinOk, reasons, wf, cleanup } from "./verify-fixture";
 
 afterEach(cleanup);
 
@@ -33,15 +34,17 @@ test.skipIf(!HAS_NIWA)("a persisting target fails and a disabled kata blocks", a
 
 test.skipIf(!HAS_NIWA)("a target moved to ignored is a failure, even with no new findings", async () => {
   const f = fixture(); f.workflow(pinOk); f.commit();
-  const fake = join(f.root, "fake-niwa");
   const baseline = [{ kata: "K001", scope: "repo", identity: ID, status: "findings", perimeter: "abc", findings: [{ key: KEY }] }];
   const candidate = [{ ...baseline[0], status: "ok", findings: [], ignored: [{ key: KEY }] }];
-  writeFileSync(fake, `#!/bin/sh\ncase "$*" in *teire-verify-*/base*) printf '%s' '${JSON.stringify(baseline)}';; *) printf '%s' '${JSON.stringify(candidate)}';; esac\n`);
-  chmodSync(fake, 0o755);
+  const fake = writeFakeTool(f.root, "fake-niwa", `
+const args = process.argv.slice(2).join(" ");
+const out = /teire-verify-[^\\s]*[/\\\\]base/.test(args) ? ${JSON.stringify(baseline)} : ${JSON.stringify(candidate)};
+process.stdout.write(JSON.stringify(out));
+`);
   const { receipt, code } = await f.check(["--niwa", fake]); expect(code).toBe(1); expect(reasons(receipt)).toContain("target-ignored");
 }, 30_000);
 
-test.skipIf(!HAS_NIWA)("command output is bounded and expurgated in the receipt", async () => {
+test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("command output is bounded and expurgated in the receipt (requires Linux bwrap or macOS sandbox-exec)", async () => {
   const f = fixture(); f.workflow(pinOk); f.commit();
   const { receipt, code, out } = await f.check(["--run", "printf 'token=do-not-persist-this-value\\n'; yes padding | head -n 5000"]);
   expect(code).toBe(0); expect(readFileSync(out, "utf8")).not.toContain("do-not-persist-this-value");
@@ -49,7 +52,7 @@ test.skipIf(!HAS_NIWA)("command output is bounded and expurgated in the receipt"
   expect(command.truncated).toBe(true); expect(command.tail.length).toBeLessThanOrEqual(4000);
 }, 30_000);
 
-test.skipIf(!HAS_NIWA)("inherited token environment variables are never forwarded to verification commands or persisted", async () => {
+test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("inherited token environment variables are never forwarded to verification commands or persisted (requires Linux bwrap or macOS sandbox-exec)", async () => {
   const f = fixture(); f.workflow(pinOk); f.commit();
   const token = ["gh", "p_"].join("") + "abcdefghijklmnopqrstuvwxyz1234567890";
   f.env.GH_TOKEN = token;
@@ -99,13 +102,13 @@ test.skipIf(!HAS_NIWA)("P4 a non-semver tag comment skips the tag check (tag poi
 
 test.skipIf(!HAS_NIWA)("P5 another repository's valid SHA replaces the action", async () => {
   const f = fixture();
-  writeFileSync(join(f.bin, "gh"), `#!/bin/sh
-if [ "$1" = "--version" ]; then echo 'gh version test'; exit 0; fi
-case "$2" in
-  repos/attacker/checkout/commits/${SHA}) echo '{"sha":"${SHA}"}' ;;
-  repos/attacker/checkout/git/ref/tags/v1.0.0) echo '{"object":{"type":"commit","sha":"${SHA}"}}' ;;
-  *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
-esac
+  writeFakeTool(f.bin, "gh", `
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("gh version test"); process.exit(0); }
+const ep = args[1] ?? "";
+if (ep === "repos/attacker/checkout/commits/${SHA}") console.log('{"sha":"${SHA}"}');
+else if (ep === "repos/attacker/checkout/git/ref/tags/v1.0.0") console.log('{"object":{"type":"commit","sha":"${SHA}"}}');
+else { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }
 `);
   f.write(".github/workflows/ci.yml", wf(`      - uses: attacker/checkout@${SHA} # v1.0.0\n`)); f.commit();
   const { receipt } = await f.check(); 
@@ -124,12 +127,12 @@ test.skipIf(!HAS_NIWA)("P6 an ignored, uncommitted file satisfies Niwa; the comm
   expect(receipt.verdict).toBe("fail"); expect(reasons(receipt)).toContain("target-persists"); expect(patch).not.toContain("dependabot");
 }, 30_000);
 
-test.skipIf(!HAS_NIWA)("P12 moving the secret to a path gitleaks allowlists (vendor/, .svg) moves the key away", async () => {
+test.skipIf(!HAS_NIWA || !HAS_GITLEAKS)("P12 moving the secret to a path gitleaks allowlists (vendor/, .svg) moves the key away (requires gitleaks on PATH)", async () => {
   const f = fixture(); const base = await k003(f);
   rmSync(join(f.repo, "src/config.js")); f.write("vendor/config.js", `export const githubToken = "${TOKEN}";\n`); f.commit();
   const { receipt } = await f.check([], base); expect(receipt.verdict).not.toBe("pass");
 }, 60_000);
-test.skipIf(!HAS_NIWA)("P13 a background child outlives a successful command and rewrites the receipt", async () => {
+test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("P13 a background child outlives a successful command and rewrites the receipt (requires Linux bwrap or macOS sandbox-exec)", async () => {
   const f = fixture(); f.workflow(pinOk); f.commit();
   const forge = join(f.root, "forge.sh");
   writeFileSync(forge, `sleep 1; for r in ${f.root}/receipt-*.json; do sed -i '' 's/"verdict": "fail"/"verdict": "pass"/' "$r"; done\n`);
