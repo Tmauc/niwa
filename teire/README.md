@@ -42,8 +42,8 @@ Unknown keys are rejected. `teire` never creates or edits this file and never re
 | Key | Required | Description |
 |---|---:|---|
 | `owner` | Yes | The only GitHub account (user or organization) `teire` reads from or pushes to. Validated as a pure ASCII GitHub login (1-39 chars, no URL, slashes, whitespace, or look-alikes). |
-| `niwa` | No | Absolute path (or `~/...`, no `.` or `..` segments) to the `niwa` launcher. Falls back to `niwa` on `PATH`. |
-| `ido` | No | Absolute path (or `~/...`, no `.` or `..` segments) to the `ido` launcher. Falls back to `ido` on `PATH`. |
+| `niwa` | No | Absolute path (or `~/...`, no `.` or `..` segments) to the `niwa` launcher. Falls back to `niwa` on `PATH`, then this repository's `niwa/niwa`. |
+| `ido` | No | Absolute path (or `~/...`, no `.` or `..` segments) to the `ido` launcher. Falls back to `ido` on `PATH`, then this repository's `ido/ido`. |
 | `approvalCommand` | No | Non-empty argv array (executed without a shell) that prints approval events as JSON for `teire ship`. `{item}` is replaced with the numeric item ID; if omitted, the ID is appended. Without it, `ship` refuses to push. |
 | `commitAuthor` | No | `"Name <email>"` written on the commits of `fix` and `bump` (default `teire <teire@localhost>`). Use an address of your GitHub account, `<id>+<login>@users.noreply.github.com` for instance: Vercel blocks the deployment of a commit whose author GitHub does not know. |
 | `lang` | No | Language for reader-facing texts (daily summaries and PR descriptions): `"en"` (default) or `"fr"`. |
@@ -71,7 +71,7 @@ State lives under `$XDG_STATE_HOME/teire` (`~/.local/state/teire` by default).
 Verify a committed candidate against a base commit, targeted `niwa` keys, and a pre-worker snapshot of `niwa`'s config.
 
 ```sh
-./teire verify \
+./teire/teire verify \
   --worktree /path/to/candidate \
   --base 0123456789abcdef0123456789abcdef01234567 \
   --keys /path/to/trusted/keys.txt \
@@ -86,42 +86,42 @@ Verify a committed candidate against a base commit, targeted `niwa` keys, and a 
 Freeze a repository's base SHA, `niwa` config, and targeted keys in `$XDG_STATE_HOME/teire/item-<n>` before a worker starts.
 
 ```sh
-./teire prepare --item 7 --origin /path/to/repo --keys /path/to/keys.txt --run 'bun test'
+./teire/teire prepare --item 7 --origin /path/to/repo --keys /path/to/keys.txt --run 'bun test'
 ```
 
 ### `fix`
 Apply `niwa`'s own mechanical fixes without an agent on a local branch `teire/item-<n>`, commit only changed files, and verify the result.
 
 ```sh
-./teire fix --item 7
+./teire/teire fix --item 7
 ```
 
 ### `check`
 Verify a worker's committed worktree against the lot's frozen inputs and record the verified commit SHA.
 
 ```sh
-./teire check --item 7 --worktree /path/to/worktree
+./teire/teire check --item 7 --worktree /path/to/worktree
 ```
 
 ### `ship`
 Re-verify the lot, read approval events via `approvalCommand`, require an owner approval naming the exact commit, push `teire/item-<n>` from a clean bare repo, and open a draft PR.
 
 ```sh
-./teire ship --item 7 --worktree /path/to/worktree
+./teire/teire ship --item 7 --worktree /path/to/worktree
 ```
 
 ### `daily`
 Run `niwa check --save`, generate JSON and HTML reports, build key files for mechanical fixes, and (with `--github`) run `ido collect --settings` and test open Dependabot PRs once per commit. Prints a summary in `config.lang` (or full JSON with `--json`).
 
 ```sh
-GH_TOKEN=<read-only-token> ./teire daily --github --max-prs 10
+GH_TOKEN=<read-only-token> ./teire/teire daily --github --max-prs 10
 ```
 
 ### `pr-check`
 Test a Dependabot PR head in a throwaway checkout using the repo's frozen install and scripts (or `--run`), sandboxed on Linux.
 
 ```sh
-./teire pr-check --repo demo --pr 42 --out /path/to/pr-receipt.json
+./teire/teire pr-check --repo demo --pr 42 --out /path/to/pr-receipt.json
 ```
 
 ### `bump`
@@ -130,7 +130,7 @@ Upgrade vulnerable npm/pnpm/bun packages to the lowest version in the same compa
 When a transitive vulnerability requires a major version, `bump` checks one level up for newer same-branch versions of every parent that stay inside all accepted ranges (dependents, peer ranges, and declared ranges), meet the release-age floor, are not deprecated or known vulnerable, and drop the package or require a fixed version. If every parent qualifies, it tries them together as lockfile-only `in-range` upgrades with no override; otherwise it keeps `major-needed`, names the blocking parent and what it accepts, and does not search grandparents.
 
 ```sh
-./teire bump --origin /path/to/repo --min-severity high --out /path/to/bump-receipt.json
+./teire/teire bump --origin /path/to/repo --min-severity high --out /path/to/bump-receipt.json
 ```
 
 Pass `--major <package>` to explicitly upgrade **one** directly declared package across a major version (without mixing other fixes):
@@ -146,7 +146,7 @@ Push the commit recorded by a passing `bump` receipt to `teire/security-<sha10>`
 For a receipt with `major`, the draft PR title (`fix(deps)!: <pkg> <from> -> <to> (major, security)`) and body warn that it is a major upgrade, include an npm link built from the validated package name, remind the owner to read the release notes, and require a passing `test` check on both base and candidate. The lockfile check still refuses every other major move and any version past the recorded target.
 
 ```sh
-./teire propose --receipt /path/to/bump-receipt.json
+./teire/teire propose --receipt /path/to/bump-receipt.json
 ```
 
 ## Exit codes

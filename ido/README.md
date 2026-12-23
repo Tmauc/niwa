@@ -13,12 +13,12 @@ One of the [four tools of this repository](../README.md).
 ## Use
 
 ```sh
-bun install --frozen-lockfile                   # only the type checker and types
-./ido collect --path ~/dev/app --path ~/dev/org # repositories, or folders holding some (6 levels deep)
-./ido collect --github acme                     # repositories of a user or organisation, without a clone
-./ido collect --github acme --settings          # also read GitHub repository security settings (read-only GET)
-./ido collect --editors                         # also download public malicious and deprecated VS Code extension lists
-./ido show 'npm|lodash|4.17.21'                 # what the last collection says of one package
+bun install --frozen-lockfile                       # only the type checker and types
+./ido/ido collect --path ~/dev/app --path ~/dev/org # repositories, or folders holding some (6 levels deep)
+./ido/ido collect --github acme                     # repositories of a user or organisation, without a clone
+./ido/ido collect --github acme --settings          # also read GitHub repository security settings (read-only GET)
+./ido/ido collect --editors                         # also download public malicious and deprecated VS Code extension lists
+./ido/ido show 'npm|lodash|4.17.21'                 # what the last collection says of one package
 ```
 
 Always go through the launcher (`./ido`, `ido.cmd`, `ido.ps1`): it keeps Bun from loading the `bunfig.toml` or `.env`

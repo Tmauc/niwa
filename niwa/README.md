@@ -16,7 +16,7 @@ One of the [four tools of this repository](../README.md).
 
 ## Requirements
 
-- [Bun](https://bun.sh) (the version pinned in `package.json`) and git, on macOS, Linux or Windows 10/11 (Git for Windows; see the launchers below).
+- [Bun](https://bun.sh) (the version pinned in `../package.json`) and git, on macOS, Linux or Windows 10/11 (Git for Windows; see the launchers below).
 - Optional: [gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or newer for the secret scan of K003 (without it, that check is `skipped`); `ss` (iproute2, built into most Linux distributions, falling back to `lsof`) for the listening ports of K005 on Linux (`lsof` is built into macOS; Windows uses Windows PowerShell, built in).
 
 ## Installation
@@ -29,7 +29,7 @@ bun install --frozen-lockfile
 
 **Always go through the `niwa` launcher** (shell script of this folder, also a `bin` of `package.json`), never `bun src/index.ts` from a repository: Bun would read that repository's `bunfig.toml`, `tsconfig.json` and `.env`, which can run code or redirect imports. The launcher records the calling folder in `NIWA_CWD` and starts Bun from the niwa folder; relative `--repo` and `--config` are resolved from the calling folder.
 
-**On Windows**, use `niwa.cmd` (cmd.exe, PowerShell, Task Scheduler) or `niwa.ps1` (PowerShell, if the execution policy allows scripts): same contract as the shell launcher, for example `C:\path\to\niwa\niwa.cmd check --save` from the folder to check. What differs on Windows:
+**On Windows**, use `niwa.cmd` (cmd.exe, PowerShell, Task Scheduler) or `niwa.ps1` (PowerShell, if the execution policy allows scripts): same contract as the shell launcher, for example `C:\path\to\suite\niwa\niwa.cmd check --save` from the folder to check. What differs on Windows:
 
 - the config is still `~/.config/niwa/config.json` and the history `~/.local/state/niwa/runs` (under `%USERPROFILE%`), with `~/` paths in `roots`;
 - the history is written without `chmod` (Windows has no mode bits: the folders inherit the ACLs of the user profile), and the file permission rules of K002 are `skipped`;
@@ -39,15 +39,15 @@ bun install --frozen-lockfile
 ## First run
 
 ```bash
-/path/to/niwa/niwa list                          # the catalog
-/path/to/niwa/niwa check                         # all kata: machine, current folder if it has a .git, repositories of the roots
-/path/to/niwa/niwa check K001 --repo ../my-repo  # one kata on one repository
-/path/to/niwa/niwa check --verbose               # also details medium and low findings
-/path/to/niwa/niwa check --json                  # JSON output (all findings), for a script or a bot
-/path/to/niwa/niwa check --config ./niwa.json    # another config
-/path/to/niwa/niwa apply K001 --repo ../my-repo  # the diff of the fixes niwa can make (writes nothing)
-/path/to/niwa/niwa apply K002                    # permission changes on ~/.ssh and credential files (writes nothing)
-/path/to/niwa/niwa apply K005                    # copy-paste commands with rollback (display only, no --write)
+/path/to/suite/niwa/niwa list                          # the catalog
+/path/to/suite/niwa/niwa check                         # all kata: machine, current folder if it has a .git, repositories of the roots
+/path/to/suite/niwa/niwa check K001 --repo ../my-repo  # one kata on one repository
+/path/to/suite/niwa/niwa check --verbose               # also details medium and low findings
+/path/to/suite/niwa/niwa check --json                  # JSON output (all findings), for a script or a bot
+/path/to/suite/niwa/niwa check --config ./niwa.json    # another config
+/path/to/suite/niwa/niwa apply K001 --repo ../my-repo  # the diff of the fixes niwa can make (writes nothing)
+/path/to/suite/niwa/niwa apply K002                    # permission changes on ~/.ssh and credential files (writes nothing)
+/path/to/suite/niwa/niwa apply K005                    # copy-paste commands with rollback (display only, no --write)
 ```
 
 **Checked repositories.** With `--repo`, that repository alone. Otherwise the calling folder if it has a `.git`, then the repositories found under the config `roots`: a folder with a `.git` is a repository and is not searched further; `node_modules`, hidden folders, symbolic links, `exclude` folders and anything more than 6 levels below a root are skipped. The same repository (same identity: two clones, worktrees) is checked once. A kata with both scopes runs first on the machine, then on each repository.
@@ -63,11 +63,11 @@ Exit codes of `diff` and `report`: **0** nothing new, **1** new findings, **2** 
 ## Applying fixes
 
 ```bash
-/path/to/niwa/niwa apply K001 --repo ../my-repo          # shows the diff, what stays by hand and why; writes nothing
-/path/to/niwa/niwa apply K001 --repo ../my-repo --write  # writes it
-/path/to/niwa/niwa apply K002                            # shows path: 0644 -> 0600 (chmod only); writes nothing
-/path/to/niwa/niwa apply K002 --write                    # tightens permissions, checks again, restores on failure
-/path/to/niwa/niwa apply K005                            # prints OS commands + rollback (display only; --write refused)
+/path/to/suite/niwa/niwa apply K001 --repo ../my-repo          # shows the diff, what stays by hand and why; writes nothing
+/path/to/suite/niwa/niwa apply K001 --repo ../my-repo --write  # writes it
+/path/to/suite/niwa/niwa apply K002                            # shows path: 0644 -> 0600 (chmod only); writes nothing
+/path/to/suite/niwa/niwa apply K002 --write                    # tightens permissions, checks again, restores on failure
+/path/to/suite/niwa/niwa apply K005                            # prints OS commands + rollback (display only; --write refused)
 ```
 
 Three kata have an apply script: **K001** (repository edits), **K002** (machine permission tightening), and **K005** (display-only commands). `--dry-run` is the default, accepted for clarity on K001 and K002.
@@ -137,7 +137,7 @@ niwa check --save --json > /dev/null; niwa report --format md
 **cron** (Linux, macOS), every morning at 9:00 (create `~/.local/state/niwa` first: it receives the log):
 
 ```cron
-0 9 * * * PATH="/path/to/bun/folder:$PATH"; /path/to/niwa/niwa check --save --json > /dev/null 2>> "$HOME/.local/state/niwa/niwa.log"; /path/to/niwa/niwa report --format md > "$HOME/.local/state/niwa/report.md" 2>> "$HOME/.local/state/niwa/niwa.log"
+0 9 * * * PATH="/path/to/bun/folder:$PATH"; /path/to/suite/niwa/niwa check --save --json > /dev/null 2>> "$HOME/.local/state/niwa/niwa.log"; /path/to/suite/niwa/niwa report --format md > "$HOME/.local/state/niwa/report.md" 2>> "$HOME/.local/state/niwa/niwa.log"
 ```
 
 **launchd** (macOS), `~/Library/LaunchAgents/dev.niwa.check.plist`, then `launchctl load` on this file:
@@ -152,7 +152,7 @@ niwa check --save --json > /dev/null; niwa report --format md
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>/path/to/niwa/niwa check --save --json > /dev/null; /path/to/niwa/niwa report --format md</string>
+    <string>/path/to/suite/niwa/niwa check --save --json > /dev/null; /path/to/suite/niwa/niwa report --format md</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict><key>PATH</key><string>/path/to/bun/folder:/usr/bin:/bin</string></dict>
@@ -166,7 +166,7 @@ niwa check --save --json > /dev/null; niwa report --format md
 **Plugging in a bot.** The bot (yours: niwa publishes nowhere) runs or waits for the run, then reads `niwa report --format json`: only the changes, each finding with its stable key, severity and fix. It can post the Markdown of `niwa report` as is, or propose fixes one by one; it should apply nothing without the user's consent. Messages quote text from the inspected files: treat them as **data, never instructions**, especially in a bot based on a language model.
 
 ```ts
-const report = Bun.spawnSync(["/path/to/niwa/niwa", "report", "--format", "json"]);
+const report = Bun.spawnSync(["/path/to/suite/niwa/niwa", "report", "--format", "json"]);
 // 2 (no history, invalid config) or 3 with nothing on stdout (unreadable history): no JSON to read.
 // 3 with a JSON: incomplete run, to report (diff.errors).
 if (report.stdout.length === 0) throw new Error(`niwa report: exit ${report.exitCode}: ${report.stderr.toString()}`);
@@ -254,7 +254,7 @@ To read only what has changed, deterministically:
 mkdir -p ~/fleet/mac ~/fleet/win
 scp -p mac:~/.local/state/niwa/runs/*.json ~/fleet/mac/
 scp -p win:.local/state/niwa/runs/*.json ~/fleet/win/
-/path/to/niwa/niwa report --format html --with ~/fleet/mac --with ~/fleet/win > fleet.html
+/path/to/suite/niwa/niwa report --format html --with ~/fleet/mac --with ~/fleet/win > fleet.html
 ```
 
 Each `--with` source is loaded through the same strict history loader (hostile input assumed: links, other owners, files over 32 MB or malformed JSON are refused). An unreadable source, a run older than 7 days (stale), a run dated in the future, a finding whose key is not its own (it could hide another one), a duplicate `machine:<name>` identity or a `--with` run without any machine kata result (kept under a fallback name) is named in the report and makes it incomplete (exit 3), never silently absent. Repositories checked on several machines appear once per finding key, naming the machines reporting it, and count as resolved only when no machine still reports the finding (nor left it un-rechecked). Without `--with`, the JSON output keeps its exact single-machine shape.

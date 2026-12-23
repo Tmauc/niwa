@@ -99,14 +99,14 @@ folders (`/etc`, `/opt`, `/var/lib`) stay readable. On macOS:
 Bun 1.3.10 or later. Always go through the `mon` launcher (`mon.cmd` or `mon.ps1` on Windows), for the same reasons as niwa's.
 
 ```bash
-bun install --frozen-lockfile     # development tools only
-./mon serve                       # the gate, in the foreground
-eval "$(./mon env --shell sh)"    # points the package managers of this shell at it (sh, fish, powershell, cmd)
-./mon doctor --repo ../my-repo    # does each tool really ask the gate? what goes around it in this repository?
-./mon log                         # the last refusals, and why
+bun install --frozen-lockfile         # development tools only
+./mon/mon serve                       # the gate, in the foreground
+eval "$(./mon/mon env --shell sh)"    # points the package managers of this shell at it (sh, fish, powershell, cmd)
+./mon/mon doctor --repo ../my-repo    # does each tool really ask the gate? what goes around it in this repository?
+./mon/mon log                         # the last refusals, and why
 ```
 
-To have it all the time: `./mon install --dry-run` prints exactly what it would change, `./mon install` does it, `./mon uninstall` puts every file back. It writes a user-level service (systemd, launchd or Task Scheduler) and one setting per tool found (`~/.npmrc`, `~/.yarnrc.yml`, `uv.toml`, `pip.conf`, `~/.cargo/config.toml`). Settings are only written once the gate answers, and a file that already sets a registry is left alone. Moving this folder or updating Bun afterwards (version managers delete the old one) breaks the service at its next start, and the agent hooks at once: Claude Code then refuses every call. Run `mon uninstall`, from the new folder if it moved, then install again. If the gate is down, installs fail with a refused connection to `127.0.0.1:4874`, without the name of mon; `mon uninstall` is the way out.
+To have it all the time: `./mon/mon install --dry-run` prints exactly what it would change, `./mon/mon install` does it, `./mon/mon uninstall` puts every file back. It writes a user-level service (systemd, launchd or Task Scheduler) and one setting per tool found (`~/.npmrc`, `~/.yarnrc.yml`, `uv.toml`, `pip.conf`, `~/.cargo/config.toml`). Settings are only written once the gate answers, and a file that already sets a registry is left alone. Moving this folder or updating Bun afterwards (version managers delete the old one) breaks the service at its next start, and the agent hooks at once: Claude Code then refuses every call. Run `mon uninstall`, from the new folder if it moved, then install again. If the gate is down, installs fail with a refused connection to `127.0.0.1:4874`, without the name of mon; `mon uninstall` is the way out.
 
 pnpm, bun and uv show a refusal as a bare `403`, and a hidden version as "no matching version": `mon log` has the reason. npm prints it in full.
 
@@ -175,7 +175,7 @@ Tested in `test/`: requests for other hosts (absolute URLs, `CONNECT`: the clien
 
 ## Overhead
 
-`bun test/bench.ts`, one Linux machine, 23 December 2026: median of 3 runs (min-max), in ms. Client caches empty, except in the last column. The network varies a lot from run to run: read these as orders of magnitude.
+`bun mon/test/bench.ts`, one Linux machine, 23 December 2026: median of 3 runs (min-max), in ms. Client caches empty, except in the last column. The network varies a lot from run to run: read these as orders of magnitude.
 
 | | direct | gate, first time | gate, already asked (5 min) | client cache full, gate |
 | --- | --- | --- | --- | --- |
@@ -207,10 +207,10 @@ Ran for real: Linux (install and uninstall under a temporary HOME, with a stand-
 `mon hook <claude|codex|antigravity>` reads one `PreToolUse` JSON event from stdin and answers allow or deny (with an actionable reason). Decisions are logged in the same chained decision log (`decisions.jsonl`) with common secrets redacted (`Bearer`/`Basic`, `ghp_`, `sk-`, `AKIA`, `npm_`, URL credentials, `password=...`, private keys).
 
 ```bash
-./mon install --agents --dry-run   # shows what would change in user settings
-./mon install --agents             # merges the hook (backups kept, idempotent, preserves existing hooks)
-./mon doctor                       # runs the hook each agent has in its settings, and says the mode
-./mon uninstall                    # removes mon's hook (restores backups or strips only mon's entries)
+./mon/mon install --agents --dry-run   # shows what would change in user settings
+./mon/mon install --agents             # merges the hook (backups kept, idempotent, preserves existing hooks)
+./mon/mon doctor                       # runs the hook each agent has in its settings, and says the mode
+./mon/mon uninstall                    # removes mon's hook (restores backups or strips only mon's entries)
 ```
 
 Installed hooks pass Bun an absolute `--cwd` pointing at mon, an explicit bunfig and `--no-env-file`. The workspace for inspection comes from the event. An absolute `cwd` is required (Antigravity can supply the first `workspacePaths` entry). A command-specific working directory overrides it.
@@ -292,7 +292,7 @@ File checks inspect named paths and follow local symlinks, including parent link
 ### Verification & measured latency
 
 - Corpora: `test/corpus/benign.json` (**199** ordinary dev commands: **0 false alarms**) and `test/corpus/dangerous.json` (**231** dangerous commands and disguises: **0 misses**).
-- Independent JSON events in `test/corpus/review-benign.json` and `test/corpus/review-dangerous.json` (100 each, frozen in `744a38f`). Before fixes there was **1 false alarm and 19 misses**. After fixes there were **0 false alarms and 0 misses** on those same lists. Six commands coincide with the original corpora. Run `bun test test/review.test.ts` to check the decisions without executing any corpus commands. The tests require a rule finding for every refusal. These are regression results on fixed inputs.
+- Independent JSON events in `test/corpus/review-benign.json` and `test/corpus/review-dangerous.json` (100 each, frozen in `744a38f`). Before fixes there was **1 false alarm and 19 misses**. After fixes there were **0 false alarms and 0 misses** on those same lists. Six commands coincide with the original corpora. Run `bun test mon/test/review.test.ts` to check the decisions without executing any corpus commands. The tests require a rule finding for every refusal. These are regression results on fixed inputs.
 - Runtime tests exercise 50 concurrent processes, stalled stdin, a held SQLite lock, policy changes, the generated hook commands and concurrent installs in temporary homes. They do not launch the agents themselves.
 - Historical latency (Linux, Bun 1.5.0, including Bun startup; `src/index.ts` lazy-loads `src/cli.ts` and `src/guard/hook.ts` lazy-loads `src/log.ts`/`bun:sqlite` only when logging):
   - normal command (`git status && bun test`, 21 runs): **median 26.0 ms** (min 24.7 ms, max 45.5 ms)
