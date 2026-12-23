@@ -1,0 +1,11 @@
+#!/bin/sh
+# ido launcher. Bun loads the bunfig.toml (preload scripts), tsconfig.json or jsconfig.json (module
+# paths) and .env of the folder it starts in; ido runs from repositories it does not trust, so Bun
+# starts in ido's own folder, with ido's bunfig and no .env. The folder ido was called from (the
+# repository to check by default) goes in IDO_CWD: --repo, --config and $IDO_CONFIG are resolved
+# against it, to absolute paths, before anything else.
+dir=$(dirname -- "$(realpath -- "$0")") || exit 2
+IDO_CWD=$(pwd) || exit 2
+export IDO_CWD
+cd -- "$dir" || exit 2
+exec bun --config="$dir/bunfig.toml" --no-env-file "$dir/src/index.ts" "$@"

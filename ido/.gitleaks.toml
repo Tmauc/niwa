@@ -1,0 +1,7 @@
+# The tests hold fake secrets on purpose (redaction and detection fixtures).
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixtures"
+paths = ['''^test/''']
