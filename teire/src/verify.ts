@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, basename, join, relative, resolve, sep } from "node:path";
+import { dirname, basename, join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { buildMacSandboxProfile, envValue, execute, hasSecretPattern, nullDevice, privateMode, redact, reducedEnv, replaceFileSync, sandboxUnavailableMessage, type Env, type Execution, buildLinuxSandboxArgv, findBwrap, CREDENTIAL_HOME_PATHS } from "./process";
+import { buildMacSandboxProfile, envValue, execute, hasSecretPattern, inside, nullDevice, privateMode, redact, reducedEnv, replaceFileSync, sandboxUnavailableMessage, type Env, type Execution, buildLinuxSandboxArgv, findBwrap, CREDENTIAL_HOME_PATHS } from "./process";
 import { auditWorkflows, isWorkflow } from "./workflow";
 
 export interface Options {
@@ -34,7 +34,6 @@ export interface Receipt {
 class Stop extends Error {}
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const fileHash = (file: string) => existsSync(file) ? hash(readFileSync(file)) : null;
-const inside = (parent: string, child: string) => { const p = relative(parent, child); return p === "" || (!p.startsWith(`..${sep}`) && p !== ".." && !p.startsWith(sep)); };
 const lockfile = (path: string) => /(?:^|\/)(?:bun\.lockb?|[^/]*lock\.(?:json|ya?ml)|[^/]*\.lock|Cargo\.lock|Gemfile\.lock|go\.sum)$/.test(path);
 const testFile = (path: string) => /(?:^|\/)(?:tests?|__tests__|specs?)(?:\/|$)|(?:^|\/)(?:test_|conftest\.)|[._](?:test|spec)\.[^/]+$/.test(path);
 const verificationConfig = (path: string) => {

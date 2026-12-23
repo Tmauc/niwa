@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
-import { dirname, join, posix, win32 } from "node:path";
+import path, { dirname, join, posix, win32 } from "node:path";
 
 export type Env = Record<string, string | undefined>;
 export interface Execution {
@@ -12,6 +12,12 @@ export interface Execution {
   timedOut: boolean;
   missing: boolean;
   truncated: boolean;
+}
+
+/** Whether `child` is `parent` or under it. On Windows the path to another drive is absolute, and that is outside. */
+export function inside(parent: string, child: string, lib: Pick<typeof path, "relative" | "isAbsolute" | "sep"> = path): boolean {
+  const p = lib.relative(parent, child);
+  return p !== ".." && !p.startsWith(`..${lib.sep}`) && !lib.isAbsolute(p);
 }
 
 /** Looks up an env variable, matching any casing on Windows (e.g. `Path` vs `PATH`). */

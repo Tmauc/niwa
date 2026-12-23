@@ -3,12 +3,12 @@
 // repository's checks must all agree before a local commit. Never pushes.
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { commitIdentity, loadConfig, loadOptionalConfig, resolveTool } from "./config";
 import { setKey } from "./edit";
 import { branchOf, compareLockfiles, declaredParentsOf, dict, LOCKFILES, parentsOf, parseLockfile, sameProject, versionsOf, type LockfileChange, type LockGraph, type PackageManager } from "./lockfile";
 import { createSandbox, githubAuthEnv, planCommands, type PrStep, type Sandbox } from "./pr";
-import { execute, redact, reducedEnv, safeGitEnv, safeGitOptions, type Env, type Execution } from "./process";
+import { execute, inside, redact, reducedEnv, safeGitEnv, safeGitOptions, type Env, type Execution } from "./process";
 import { REGISTRY_HOSTS, type ProxyOptions } from "./proxy";
 import { ownerRepo, stateDir } from "./ship";
 
@@ -107,7 +107,7 @@ function fixesAll(version: string, fixes: string[][]): boolean {
 /** Content of a file of the repository, null when absent. A link could show or overwrite a file of this machine. */
 function readOwn(tree: string, file: string): string | null {
   const path = join(tree, file), stat = lstatSync(path, { throwIfNoEntry: false });
-  if (relative(tree, path).startsWith("..")) throw new Error(`${file} is outside the repository`);
+  if (!inside(tree, path)) throw new Error(`${file} is outside the repository`);
   if (!stat) return null;
   if (!stat.isFile() || realpathSync(path) !== join(realpathSync(tree), file)) throw new Error(`${file} is a link, or is behind one`);
   return readFileSync(path, "utf8");

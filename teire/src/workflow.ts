@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { join, relative, resolve } from "node:path";
+import { inside } from "./process";
 
 export interface UsesEntry {
   file: string;
@@ -34,11 +35,6 @@ const SHA40 = /^[0-9a-f]{40}$/i;
 const STRICT_PIN_LINE = /^[ \t]*-?[ \t]*uses:[ \t]*["']?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(\/[A-Za-z0-9_./-]+)?@([0-9a-f]{40})["']?[ \t]+#[ \t]*([A-Za-z0-9][A-Za-z0-9._/+=-]*)[ \t]*$/i;
 const PIN_WITHOUT_TAG = /^[ \t]*-?[ \t]*uses:[ \t]*["']?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(\/[A-Za-z0-9_./-]+)?@([0-9a-f]{40})["']?[ \t]*$/i;
 const NON_STANDARD_USES = /^[ \t]*-?[ \t]*(?:\{[^#]*\buses\b[ \t]*:|["']uses["'][ \t]*:)/;
-
-const inside = (parent: string, child: string) => {
-  const p = relative(parent, child);
-  return p === "" || (!p.startsWith(`..${sep}`) && p !== ".." && !p.startsWith(sep));
-};
 
 function safeTag(tag: string): boolean {
   return !tag.includes("..") && !tag.includes("//") && !tag.startsWith("/") && !tag.endsWith("/");

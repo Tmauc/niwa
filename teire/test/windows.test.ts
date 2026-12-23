@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, posix, resolve, win32 } from "node:path";
 import { configPath, envValue, findOnPath, launcherCandidates, parseConfig, resolveLauncher, resolveTool } from "../src/config";
 import { githubAuthEnv, sandboxBlockReason } from "../src/pr";
 import {
+  inside,
   execute,
   killTreeArgv,
   nullDevice,
@@ -321,4 +322,11 @@ test("captured paths preserve accented characters split between pipe reads", asy
   ].join("\n");
   const result = await execute([process.execPath, "-e", script], tempDir(), reducedEnv(process.env), 5000);
   expect([result.stdout, result.stderr]).toEqual(["é", "é"]);
+});
+
+test("inside: a folder, what is under it, and never another drive or a sibling", () => {
+  for (const child of ["C:\\w\\repo", "c:\\W\\repo\\a", "C:\\w\\repo\\..a"]) expect([child, inside("C:\\w\\repo", child, win32)]).toEqual([child, true]);
+  for (const child of ["D:\\w\\repo\\a", "C:\\w\\repo2", "C:\\w", "\\\\host\\share\\repo"]) expect([child, inside("C:\\w\\repo", child, win32)]).toEqual([child, false]);
+  for (const child of ["/w/repo", "/w/repo/a", "/w/repo/..a"]) expect([child, inside("/w/repo", child, posix)]).toEqual([child, true]);
+  for (const child of ["/w/repo2", "/w", "/"]) expect([child, inside("/w/repo", child, posix)]).toEqual([child, false]);
 });
