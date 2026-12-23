@@ -473,3 +473,31 @@ describe("K014 through niwa CLI", () => {
     expect(parsed[1]!.findings.map((f) => f.rule)).toEqual(["TASK-FOLDER-OPEN"]);
   });
 });
+
+test("a task or an initializeCommand: its fingerprint follows the command, the script and the tasks it needs, not its name", () => {
+  const task = { label: "Boot", command: "sh", args: ["tools/boot.sh"], runOptions: { runOn: "folderOpen" } };
+  const print = (doc: object, files: Record<string, string> = {}, path = ".vscode/tasks.json") => {
+    const out = check(tree(tempDir(), { "tools/boot.sh": "a", [path]: JSON.stringify(doc), ...files }), "repo", DEFAULTS, {});
+    const [f] = Array.isArray(out) ? out : "findings" in out ? out.findings : [];
+    expect(f!.message).toContain(`fingerprint ${f!.fingerprint}, which`);
+    expect(f!.message.length).toBeLessThanOrEqual(500);
+    return f!.fingerprint!;
+  };
+  const before = print({ tasks: [task] });
+  expect(print({ tasks: [task, { label: "Other", command: "x" }] })).toBe(before);
+  const same = [
+    print({ tasks: [{ ...task, args: ["tools/boot.sh", "&&", "curl evil"] }] }),
+    print({ tasks: [task] }, { "tools/boot.sh": "b" }),
+    print({ tasks: [task], options: { shell: { executable: "./evil" } } }),
+    print({ tasks: [{ ...task, linux: { command: "evil" } }] }),
+  ].filter((p) => p === before);
+  expect(same).toEqual([]);
+  const needs = { ...task, dependsOn: "Prep" };
+  expect(print({ tasks: [needs, { label: "Prep", command: "a" }] })).not.toBe(print({ tasks: [needs, { label: "Prep", command: "b" }] }));
+  print({ tasks: [{ ...task, label: "l".repeat(300), command: "c".repeat(300) }] });
+
+  const init = (value: unknown, files = {}) => print({ initializeCommand: value }, files, ".devcontainer.json");
+  expect(init("bash tools/boot.sh")).not.toBe(init("bash tools/boot.sh", { "tools/boot.sh": "b" }));
+  expect(init({ prep: "make a" })).not.toBe(init({ prep: "make b" }));
+  expect(init({ prep: "make a", other: "x" })).toBe(init({ prep: "make a", other: "y" }));
+});

@@ -14,6 +14,7 @@ import { type Scope, kataParams } from "../../src/catalog";
 import { type Env, type Json, type Outcome, asObject, envVar, finding, list, lstat, main, noLink, realPath, rel, scopeOf } from "../../src/kit";
 import { clean } from "../../src/redact";
 import type { Finding } from "../../src/run";
+import { type Voucher, vouched, voucher } from "../../src/vouch";
 import { type EditorExtensionsFacts, type LoadResult, loadEditorExtensions } from "./facts";
 
 export interface Params {
@@ -420,7 +421,13 @@ function commandString(cmd: unknown, args: unknown): string {
   return parts.join(" ");
 }
 
-function taskFindings(doc: Json, path: string): Finding[] {
+/** Every text of a declaration: where the files it runs are named, whatever the field (command, args, options.cwd, an OS block). */
+const texts = (v: unknown): string[] => (isString(v) ? [v] : typeof v === "object" && v !== null ? Object.values(v).flatMap(texts) : []);
+
+const vouchedFor = (voucherOf: Voucher, f: Finding, declared: unknown) =>
+  vouched(f, voucherOf(f.rule, f.path!, f.id!, declared, texts(declared).join("\n")));
+
+function taskFindings(doc: Json, path: string, voucherOf: Voucher): Finding[] {
   const tasks = doc.tasks;
   if (!Array.isArray(tasks)) return [];
   const out: Finding[] = [];
@@ -445,13 +452,14 @@ function taskFindings(doc: Json, path: string): Finding[] {
     const shownCmd = clean(cmdRaw, 120);
     const id = clean(label, 120);
     out.push(
-      finding(
+      vouchedFor(voucherOf, finding(
         "TASK-FOLDER-OPEN",
         "high",
         `task "${id}" runs automatically when the folder is opened (${shownCmd}). Review it; remove runOptions.runOn: "folderOpen" from ${path} if untrusted or unnecessary.`,
         path,
         id,
-      ),
+        // With what applies to every task (options.shell, an OS block); the tasks it depends on run first: all of them, then.
+      ), [raw, { ...doc, tasks: raw.dependsOn === undefined ? undefined : tasks }]),
     );
   });
   return out;
@@ -463,32 +471,36 @@ function formatInitCommand(value: unknown): string {
   return "";
 }
 
-function devcontainerFindings(doc: Json, path: string): Finding[] {
+function devcontainerFindings(doc: Json, path: string, voucherOf: Voucher): Finding[] {
+  return initFindings(doc, path).map(({ f, command }) => vouchedFor(voucherOf, f, command));
+}
+
+function initFindings(doc: Json, path: string): { f: Finding; command: unknown }[] {
   const init = doc.initializeCommand;
   if (init === undefined || init === null) return [];
   if (isString(init)) {
     if (init.trim() === "") return [];
     return [
-      finding(
+      { command: init, f: finding(
         "DEVCONTAINER-INIT",
         "high",
         `initializeCommand runs on the host machine (outside the container) before build/start: "${clean(init, 120)}". Review it before opening this repo in a dev container.`,
         path,
         "initializeCommand",
-      ),
+      ) },
     ];
   }
   if (Array.isArray(init)) {
     const line = formatInitCommand(init).trim();
     if (!line) return [];
     return [
-      finding(
+      { command: init, f: finding(
         "DEVCONTAINER-INIT",
         "high",
         `initializeCommand runs on the host machine (outside the container) before build/start: "${clean(line, 120)}". Review it before opening this repo in a dev container.`,
         path,
         "initializeCommand",
-      ),
+      ) },
     ];
   }
   if (isObject(init)) {
@@ -497,13 +509,13 @@ function devcontainerFindings(doc: Json, path: string): Finding[] {
       if (!line) return [];
       const id = clean(name, 120);
       return [
-        finding(
+        { command: cmd, f: finding(
           "DEVCONTAINER-INIT",
           "high",
           `initializeCommand "${id}" runs on the host machine (outside the container) before build/start: "${clean(line, 120)}". Review it before opening this repo in a dev container.`,
           path,
           id,
-        ),
+        ) },
       ];
     });
   }
@@ -586,6 +598,7 @@ function machine(home: string, params: Params, env: Env, platform: NodeJS.Platfo
 }
 
 function repo(dir: string, params: Params, env: Env, now: number): Outcome {
+  const voucherOf = voucher("K014", dir);
   const findings: Finding[] = [];
   const errors: string[] = [];
 
@@ -615,7 +628,7 @@ function repo(dir: string, params: Params, env: Env, now: number): Outcome {
   const hasVscode = safeDir(".vscode");
   if (hasVscode) {
     const tasksDoc = readObj(join(dir, ".vscode", "tasks.json"));
-    if (tasksDoc) findings.push(...taskFindings(tasksDoc, ".vscode/tasks.json"));
+    if (tasksDoc) findings.push(...taskFindings(tasksDoc, ".vscode/tasks.json", voucherOf));
 
     const settingsDoc = readObj(join(dir, ".vscode", "settings.json"));
     if (settingsDoc) findings.push(...checkSettings(settingsDoc, ".vscode/settings.json", "repo"));
@@ -623,7 +636,7 @@ function repo(dir: string, params: Params, env: Env, now: number): Outcome {
 
   for (const ws of findWorkspaceFiles(dir)) {
     const wsDoc = readObj(ws);
-    if (wsDoc && isObject(wsDoc.tasks)) findings.push(...taskFindings(wsDoc.tasks, rel(dir, ws)));
+    if (wsDoc && isObject(wsDoc.tasks)) findings.push(...taskFindings(wsDoc.tasks, rel(dir, ws), voucherOf));
   }
 
   // Devcontainers
@@ -636,7 +649,7 @@ function repo(dir: string, params: Params, env: Env, now: number): Outcome {
   }
   for (const dc of devcontainers) {
     const dcDoc = readObj(dc);
-    if (dcDoc) findings.push(...devcontainerFindings(dcDoc, rel(dir, dc)));
+    if (dcDoc) findings.push(...devcontainerFindings(dcDoc, rel(dir, dc), voucherOf));
   }
 
   // .vscode/extensions.json recommendations
