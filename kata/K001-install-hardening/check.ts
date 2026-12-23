@@ -54,6 +54,7 @@ export const SEVERITY: Record<string, Severity> = {
   "JS-BUILDS-FORM": "low",
   "PY-UV": "low",
   "DOCKER-PIN": "low",
+  "DOCKER-UNREAD": "low",
   "DOCKER-NPM": "low",
   "CI-NPM": "low",
   "CI-NODE": "low",
@@ -184,7 +185,7 @@ export function resolveImageRef(raw: string): string | undefined {
 
 /** Whether a resolved image reference is pinned to a sha256 digest or an exact X.Y tag. */
 export function isPinnedImage(img: string): boolean {
-  if (img.includes("@sha256:")) return true;
+  if (img.includes("@")) return /^[^@\s]+@sha256:[a-f0-9]{64}$/.test(img);
   const tag = img.split("/").pop()!.includes(":") ? img.slice(img.lastIndexOf(":") + 1) : "";
   return Boolean(tag && tag !== "latest" && /\d+\.\d+/.test(tag));
 }
@@ -241,25 +242,32 @@ function findComposeImageLine(textLines: string[], docIndex: number, service: st
   return 0;
 }
 
-/** Pulled images (services with a non-empty string `image:` and no truthy `build:`) from a Compose YAML file. */
-export function composeImages(text: string): { service: string; image: string; line: number }[] {
+/** An image can be pulled even with build, unless the service explicitly forbids pulling. */
+export function composeImages(text: string, unread?: (reason: string) => void): { service: string; image: string; line: number }[] {
   let parsed: unknown;
   try {
     parsed = Bun.YAML.parse(text);
   } catch {
+    unread?.("invalid or unsupported YAML");
     return [];
   }
   const docs = Array.isArray(parsed) ? parsed : [parsed];
   const textLines = text.split(/\r?\n/);
   const out: { service: string; image: string; line: number }[] = [];
   for (let docIndex = 0; docIndex < docs.length; docIndex++) {
-    const doc = asObject(docs[docIndex]);
+    const raw = docs[docIndex];
+    if (raw == null) continue;
+    const doc = asObject(raw);
+    if (raw !== doc) unread?.("expected a Compose mapping");
+    if (doc.include != null) unread?.("include not resolved");
     if (!Object.hasOwn(doc, "services")) continue;
     const services = asObject(doc.services);
+    if (services !== doc.services) unread?.("invalid services mapping");
     for (const [name, rawSvc] of Object.entries(services)) {
       const svc = asObject(rawSvc);
-      const built = Object.hasOwn(svc, "build") && svc.build !== undefined && svc.build !== null && svc.build !== false && svc.build !== "";
-      if (built) continue;
+      if (svc.extends != null) unread?.("extends not resolved");
+      if (svc !== rawSvc || (svc.image != null && typeof svc.image !== "string")) unread?.("invalid service or image");
+      if (svc.pull_policy === "build" || svc.pull_policy === "never") continue;
       const rawImage = Object.hasOwn(svc, "image") ? svc.image : undefined;
       if (typeof rawImage !== "string" || !rawImage.trim()) continue;
       out.push({ service: name, image: rawImage, line: findComposeImageLine(textLines, docIndex, name, rawImage.trim()) });
@@ -423,8 +431,10 @@ export function check(root: string, params: Params = DEFAULTS): Finding[] {
   for (const [r, f] of on("docker") ? rel : []) {
     if (isComposeFile(r)) {
       const text = readNoLink(f);
-      if (text === undefined) continue;
-      const pulled = composeImages(text);
+      const issues = new Set<string>();
+      const pulled = text === undefined ? [] : composeImages(text, reason => issues.add(reason));
+      if (text === undefined) issues.add("unreadable, symbolic link or over 1 MiB");
+      if (issues.size) add("DOCKER-UNREAD", f, 0, `Compose audit incomplete: ${[...issues].join(", ")}`);
       if (pulled.length > 0) hasComposePulled = true;
       for (const { image, line } of pulled) judgeImage(image, f, line);
       continue;

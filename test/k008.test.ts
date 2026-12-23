@@ -370,3 +370,8 @@ describe.skipIf(WINDOWS)("K008 on Linux and macOS", () => {
     for (const f of found(check(tempDir()))) expect(["AUTOSTART", "PRELOAD", "PROFILE", "UNREAD"]).toContain(f.rule);
   });
 });
+
+test("K008 distinguishes absent registry keys from unreadable startup keys", () => {
+  expect(WIN_SCRIPT).not.toContain("-ErrorAction SilentlyContinue");
+  expect(WIN_SCRIPT.match(/catch \[System\.Management\.Automation\.ItemNotFoundException\] \{\} catch \{ miss 'run' \}/g)).toHaveLength(3);
+});

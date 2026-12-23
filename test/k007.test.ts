@@ -208,3 +208,10 @@ describe("K007 on macOS and Windows (fixtures)", () => {
     expect(out[0]!.message).toContain("2 item(s)");
   });
 });
+
+test("K007 counts denied policy and pause reads without flagging absent optional keys", () => {
+  for (const area of ["policy", "pause"]) {
+    expect(WIN_SCRIPT).toContain("catch [System.Management.Automation.ItemNotFoundException] {} catch { miss '" + area + "' }");
+  }
+  expect(WIN_SCRIPT).toMatch(/RebootPending.*catch \{ miss 'reboot' \}/);
+});

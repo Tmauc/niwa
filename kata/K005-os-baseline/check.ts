@@ -437,7 +437,7 @@ function miss($k) { $o.lost[$k] = 1 + [int]$o.lost[$k] }
 try { $v = (New-Object -ComObject Shell.Application).NameSpace($env:SystemDrive + '\\').Self.ExtendedProperty('System.Volume.BitLockerProtection'); if ($null -ne $v) { $o.bitlocker = [int]$v } } catch {}
 try { $s = Get-MpComputerStatus; $o.defender = [ordered]@{ mode = [string]$s.AMRunningMode; av = [bool]$s.AntivirusEnabled; rtp = [bool]$s.RealTimeProtectionEnabled } } catch {}
 try { $o.firewall = @(Get-NetFirewallProfile | ForEach-Object { try { [ordered]@{ name = [string]$_.Name; enabled = [string]$_.Enabled } } catch { miss 'firewall' } }) } catch {}
-try { $o.listeners = @(Get-NetTCPConnection -State Listen | ForEach-Object { try { $p = try { Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue } catch { miss 'listeners'; $null }; [ordered]@{ address = [string]$_.LocalAddress; port = [int]$_.LocalPort; process = if ($p) { [string]$p.ProcessName } else { '' } } } catch { miss 'listeners' } }) } catch {}
+try { $o.listeners = @(Get-NetTCPConnection -State Listen | ForEach-Object { try { $p = try { Get-Process -Id $_.OwningProcess -ErrorAction Stop } catch { miss 'listeners'; $null }; [ordered]@{ address = [string]$_.LocalAddress; port = [int]$_.LocalPort; process = if ($p) { [string]$p.ProcessName } else { '' } } } catch { miss 'listeners' } }) } catch {}
 $o | ConvertTo-Json -Depth 4 -Compress`;
 
 /** System.Volume.BitLockerProtection of the system drive: 1 (on) and 6 (on, locked) protect it. */

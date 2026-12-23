@@ -233,11 +233,11 @@ export const WIN_SCRIPT = `$o = [ordered]@{ service = $null; noAutoUpdate = $nul
 function miss($k) { $o.lost[$k] = 1 + [int]$o.lost[$k] }
 function utc($d, $k) { try { if ($d) { ([datetime]$d).ToString('yyyy-MM-ddTHH:mm:ss') + 'Z' } } catch { miss $k; $null } }
 try { $o.service = [string](Get-Service wuauserv).StartType } catch {}
-try { $p = Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU'; $o.noAutoUpdate = $p.NoAutoUpdate; $o.auOptions = $p.AUOptions } catch {}
-try { $u = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings'; $o.pausedUntil = [string]$u.PauseUpdatesExpiryTime; $o.pausedFeatureUntil = [string]$u.PauseFeatureUpdatesEndTime; $o.pausedQualityUntil = [string]$u.PauseQualityUpdatesEndTime } catch {}
+try { $p = Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU'; $o.noAutoUpdate = $p.NoAutoUpdate; $o.auOptions = $p.AUOptions } catch [System.Management.Automation.ItemNotFoundException] {} catch { miss 'policy' }
+try { $u = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings'; $o.pausedUntil = [string]$u.PauseUpdatesExpiryTime; $o.pausedFeatureUntil = [string]$u.PauseFeatureUpdatesEndTime; $o.pausedQualityUntil = [string]$u.PauseQualityUpdatesEndTime } catch [System.Management.Automation.ItemNotFoundException] {} catch { miss 'pause' }
 try { $r = (New-Object -ComObject Microsoft.Update.AutoUpdate).Results; $o.lastSearch = utc $r.LastSearchSuccessDate 'lastSearch'; $o.lastInstall = utc $r.LastInstallationSuccessDate 'lastInstall' } catch {}
 try { $o.reboot = [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired } catch {}
-try { if ($o.reboot -ne $true -and (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending')) { $o.reboot = $true } } catch {}
+try { if ($o.reboot -ne $true -and (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending')) { $o.reboot = $true } } catch { miss 'reboot' }
 try {
   $s = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
   $s.Online = $false

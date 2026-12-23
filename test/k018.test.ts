@@ -773,3 +773,10 @@ describe("K018 through niwa CLI", () => {
     expect(r.findings.some((f) => f.rule === "NO-BACKUP")).toBe(false);
   });
 });
+
+test("K018 counts unavailable event, task and optional backup sources", () => {
+  expect(WIN_SCRIPT).toMatch(/Get-ScheduledTaskInfo.*catch \{ miss 'task-info' \}/);
+  expect(WIN_SCRIPT).toContain("catch { miss 'file-history-events' }");
+  expect(WIN_SCRIPT).toContain("catch { miss 'kopia' }");
+  expect(WIN_SCRIPT).toMatch(/miss 'restic-cache'[\s\S]+catch \{ miss 'restic-cache' \}/);
+});
