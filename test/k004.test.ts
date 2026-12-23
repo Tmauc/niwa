@@ -54,6 +54,31 @@ describe("K004 repo-hygiene", () => {
     expect(rules(dir)).toEqual(["DETACHED"]);
   });
 
+  test("many commits on no remote are high, unless the branch was deleted there", () => {
+    const severity = (dir: string) => check(dir, DEFAULTS, gitEnv, LATER).map((f) => `${f.rule} ${f.severity}`);
+    const commits = (dir: string, n: number) => {
+      for (let i = 0; i < n; i++) git(dir, "commit", "-q", "--allow-empty", "-m", `c${i}`);
+    };
+    const ahead = pushed();
+    commits(ahead, 9);
+    expect(severity(ahead)).toEqual(["UNPUSHED medium"]);
+    commits(ahead, 1);
+    expect(severity(ahead)).toEqual(["UNPUSHED high"]);
+    const feature = pushed();
+    git(feature, "switch", "-q", "-c", "feature");
+    commits(feature, 10);
+    expect(severity(feature)).toEqual(["NO-UPSTREAM high"]);
+    git(feature, "push", "-q", "-u", "origin", "feature");
+    git(feature, "push", "-q", "origin", "--delete", "feature");
+    expect(severity(feature)).toEqual(["NO-UPSTREAM medium"]);
+    const alone = repo({ "a.txt": "a" });
+    expect(severity(alone)).toEqual(["NO-REMOTE medium"]);
+    commits(alone, 9);
+    expect(severity(alone)).toEqual(["NO-REMOTE high"]);
+    expect(check(alone, DEFAULTS, gitEnv, LATER)[0]?.message).toContain("10 commits");
+    expect(severity(repo())).toEqual(["NO-REMOTE medium"]); // no commit yet
+  });
+
   test("NO-REMOTE: no remote at all, and no branch rule then", () => {
     expect(rules(repo({ "a.txt": "a" }))).toEqual(["NO-REMOTE"]);
   });

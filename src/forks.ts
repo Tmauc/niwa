@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { Config } from "./config";
-import { type Env, asObject, git, readOwn, stateHome } from "./kit";
+import { type Env, asObject, git, read, readOwn, stateHome } from "./kit";
 import { clean } from "./redact";
 import { type CheckResult, type Finding, fingerprint } from "./run";
 
@@ -50,11 +50,14 @@ export function startOf(dir: string, bases: string[], env: Env = process.env): s
   let start: string | undefined;
   let nearest = Infinity;
   for (const commit of bases) {
-    // 1: nothing in common; 128: not in this clone.
-    const merge = git(dir, ["merge-base", "HEAD", commit], env, [0, 1, 128]);
-    if (merge.code !== 0 || !SHA.test(merge.out)) continue;
-    const ahead = Number(git(dir, ["rev-list", "--count", `${merge.out}..HEAD`], env).out);
-    if (ahead < nearest) [start, nearest] = [merge.out, ahead];
+    // 1: nothing in common; 128: not in this clone. --all checks every merge base in a criss-cross merge.
+    const merge = git(dir, ["merge-base", "--all", "HEAD", commit], env, [0, 1, 128]);
+    if (merge.code !== 0) continue;
+    for (const candidate of merge.out.split("\n")) {
+      if (!SHA.test(candidate)) continue;
+      const ahead = Number(git(dir, ["rev-list", "--count", `${candidate}..HEAD`], env).out);
+      if (ahead < nearest) [start, nearest] = [candidate, ahead];
+    }
   }
   return start;
 }
@@ -70,7 +73,7 @@ export function checkout(dir: string, commit: string, env: Env = process.env): s
   try {
     const own = (...args: string[]) => git(out, args, env, [0], { GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
     own("init", "-q", "--template=", `--object-format=${format}`);
-    writeFileSync(join(out, ".git", "objects", "info", "alternates"), `${JSON.stringify(objects)}\n`);
+    writeFileSync(join(out, ".git", "objects", "info", "alternates"), `${objects}\n`);
     own("update-ref", "HEAD", commit);
     own("read-tree", "HEAD");
     own("checkout-index", "-q", "-a");
@@ -87,16 +90,30 @@ export function checkout(dir: string, commit: string, env: Env = process.env): s
  */
 const FOR_MAINTAINERS = new Set(["K001", "K003"]);
 
-/** The same thing in two versions of a repository: its line may differ, and so may its rank among equal ones (", #2"). */
-const same = (f: Finding) => JSON.stringify([f.rule, f.path, f.id?.replace(/(?:, )?#\d+$/, ""), f.severity, f.fingerprint ?? f.message]);
+/**
+ * The same thing in two versions of a repository: its line may have moved, and its rank among equal ones (", #2") too, but
+ * the text of that line is the same. Many messages are the same for every line they are about.
+ */
+function identified(result: CheckResult): (f: Finding) => string {
+  const files = new Map<string, string[] | undefined>();
+  const textAt = (path: string, line: number) => {
+    if (!files.has(path)) files.set(path, read(join(result.target ?? "", path))?.split(/\r?\n/));
+    return files.get(path)?.[line - 1];
+  };
+  return (f) =>
+    JSON.stringify([f.rule, f.path, f.id?.replace(/(?:, )?#\d+$/, "") || undefined, f.severity, f.fingerprint ?? f.message, f.fingerprint === undefined && f.path && f.line ? textAt(f.path, f.line) : undefined]);
+}
 
 /** The findings the original project does not have; the others are counted, never silently dropped. */
 export function ofOwner(result: CheckResult, original: CheckResult, parent: string, start: string): CheckResult {
+  // A secret without fingerprint (too many of them, a token of .npmrc) cannot be told from another: reported.
+  const comparable = (f: Finding) => f.rule !== "SECRET" || f.fingerprint !== undefined;
+  const [here, there] = [identified(result), identified(original)];
   const theirs = new Map<string, number>();
-  for (const f of original.findings) theirs.set(same(f), (theirs.get(same(f)) ?? 0) + 1);
+  for (const f of original.findings.filter(comparable)) theirs.set(there(f), (theirs.get(there(f)) ?? 0) + 1);
   const findings = result.findings.filter((f) => {
-    const left = theirs.get(same(f)) ?? 0;
-    if (left > 0) theirs.set(same(f), left - 1);
+    const left = comparable(f) ? (theirs.get(here(f)) ?? 0) : 0;
+    if (left > 0) theirs.set(here(f), left - 1);
     return left === 0;
   });
   const count = result.findings.length - findings.length;

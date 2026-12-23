@@ -10,16 +10,19 @@
 |---|---|---|
 | `staleDays` | `7` | age (file modification date) beyond which an uncommitted change is reported |
 | `unpushedDays` | `7` | age (commit date) beyond which a commit missing from every remote is reported |
+| `highCommits` | `10` | number of commits on no remote from which their finding is `high`: losing the machine then loses weeks of work |
 
 **Rules:**
 
 | Rule | Severity | Finding |
 |---|---|---|
 | `STALE-CHANGES` | medium | modified or new (non-ignored) files older than `staleDays`; one finding per repository, with the oldest |
-| `UNPUSHED` | medium | branch ahead of its upstream, oldest commit older than `unpushedDays` (`id` = branch) |
-| `NO-UPSTREAM` | medium | branch without a remote upstream (none, deleted, or a local branch) with commits on no remote, older than `unpushedDays` |
+| `UNPUSHED` | medium, high | branch ahead of its upstream, oldest commit older than `unpushedDays` (`id` = branch) |
+| `NO-UPSTREAM` | medium, high | branch without a remote upstream (none, deleted, or a local branch) with commits on no remote, older than `unpushedDays` |
 | `DETACHED` | low, medium | detached HEAD (also during a rebase); medium if it carries commits on no branch and no remote, older than `unpushedDays` |
-| `NO-REMOTE` | medium | no remote; the branch rules do not apply then |
+| `NO-REMOTE` | medium, high | no remote; the branch rules do not apply then |
+
+A finding is `high` from `highCommits` commits, except on a branch deleted on the remote (most often merged there).
 
 **Check:** `niwa check K004`.
 
