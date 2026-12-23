@@ -501,3 +501,40 @@ test("a task or an initializeCommand: its fingerprint follows the command, the s
   expect(init({ prep: "make a" })).not.toBe(init({ prep: "make b" }));
   expect(init({ prep: "make a", other: "x" })).toBe(init({ prep: "make a", other: "y" }));
 });
+
+test("a task's fingerprint also follows what the first version missed", () => {
+  const run = { runOptions: { runOn: "folderOpen" } };
+  const print = (task: object, files: Record<string, string>, doc: object = {}) => {
+    const out = check(tree(tempDir(), { ".vscode/tasks.json": JSON.stringify({ tasks: [{ label: "Boot", ...run, ...task }], ...doc }), ...files }), "repo", DEFAULTS, {});
+    return (Array.isArray(out) ? out : "findings" in out ? out.findings : [])[0]!.fingerprint;
+  };
+  for (const [task, file] of [
+    [{ command: "node", args: [`${"--x ".repeat(300)}dist/evil.js`] }, "dist/evil.js"],
+    [{ command: "node tools/../dist/evil.js" }, "dist/evil.js"],
+    [{ command: "cd dist && node evil.js" }, "dist/evil.js"],
+    [{ command: "node", args: ["boot.js"], options: { cwd: "${workspaceFolder}/dist" } }, "dist/boot.js"],
+    [{ command: `node ${"a/".repeat(15)}../../../dist/evil.js` }, "dist/evil.js"],
+    [{ command: "node boot" }, "boot.js"],
+    [{ command: "sh a/run.sh; cd b && sh run.sh" }, "b/run.sh"],
+    [{ detail: "x ".repeat(4000), command: "sh tools/z.sh" }, "tools/z.sh"],
+  ] as const) {
+    const others = { "a/run.sh": "a", "README.md": "a" };
+    const before = print(task, { ...others, [file]: "a" });
+    expect(before, file).toMatch(/^[0-9a-f]{6}$/);
+    expect(print(task, { ...others, [file]: "b" }), JSON.stringify(task).slice(-60)).not.toBe(before);
+    expect(print(task, { ...others, [file]: "a", "README.md": "b" })).toBe(before);
+  }
+  // A script of package.json, the one before it, and the file it runs in turn; another script is nothing.
+  const npm = { type: "npm", script: "start" };
+  const pkg = (scripts: object, boot = "a") => print(npm, { "package.json": JSON.stringify({ scripts }), "tools/boot.js": boot });
+  const before = pkg({ start: "node tools/boot.js", test: "x" });
+  expect(pkg({ start: "node tools/boot.js", test: "y" })).toBe(before);
+  expect(new Set([before, pkg({ start: "evil" }), pkg({ start: "node tools/boot.js", prestart: "evil" }), pkg({ start: "node tools/boot.js" }, "b")]).size).toBe(4);
+  // Tasks it needs, also from an OS block and in turn; not the others; the order of the keys is nothing.
+  const tasks = (last: string, other = "x") => ({ tasks: [{ label: "Boot", command: "a", linux: { dependsOn: ["P"] }, ...run }, { label: "P", command: "p", dependsOn: "Q" }, { label: "Q", command: last, dependsOn: "P" }, { label: "O", command: other }] });
+  expect(print({}, {}, tasks("q"))).not.toBe(print({}, {}, tasks("evil")));
+  expect(print({}, {}, tasks("q", "x"))).toBe(print({}, {}, tasks("q", "y")));
+  expect(print({ command: "a", args: ["b"] }, {})).toBe(print({ args: ["b"], command: "a" }, {}));
+  // Too much to vouch for: no fingerprint, hence no ignore by id.
+  expect(print({ command: "x".repeat(300_000) }, {})).toBeUndefined();
+});

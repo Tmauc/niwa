@@ -10,7 +10,7 @@ import { type Env, type Json, asObject, envVar, filesNamed, finding, list, main,
 import { kataParams } from "../../src/catalog";
 import { clean, redact } from "../../src/redact";
 import type { Finding } from "../../src/run";
-import { type Voucher, vouched, voucher } from "../../src/vouch";
+import { type Voucher, texts, vouched, voucher } from "../../src/vouch";
 
 export interface Params {
   /** MCP servers the user has vetted: left out of the inventory. */
@@ -192,7 +192,7 @@ function serverFindings(servers: Server[], base: string, known: string[], vouche
   for (const { name, file, spec } of servers) {
     const path = rel(base, file);
     if (voucherOf) {
-      const print = voucherOf("REPO-MCP", path, name, spec, [spec.command, ...(Array.isArray(spec.args) ? spec.args : [])].filter(isString).join("\n"));
+      const print = voucherOf("REPO-MCP", path, name, spec, texts(spec).join("\n"));
       out.push(vouched(finding("REPO-MCP", "medium",
         `the repository declares the MCP server "${clean(name, 80)}" (${describe(spec)}): the agent launches it in this folder as soon as it is approved. Read it first; if it is not intended, remove it from ${path}.`, path, name), print));
     } else if (!known.includes(name)) {

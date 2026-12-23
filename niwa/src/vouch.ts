@@ -1,74 +1,135 @@
 // What an ignore vouches for: the content of a command a repository declares, not only its name.
 import { createHash, scryptSync } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
-import { lstat, realPath, rel, walk, within } from "./kit";
+import { basename, join, posix } from "node:path";
+import { asObject, lstat, read, realPath, rel, walk, within } from "./kit";
 import { clean } from "./redact";
 import { type Finding, fingerprint } from "./run";
 
-/** ~40 ms each, within the runner's 60 s. Beyond, no fingerprint, and no ignore by id either (see matches in config.ts). */
+// Past one of these, no fingerprint, so no ignore by id either (see matches in config.ts): a part would not be vouched for.
+/** ~40 ms each, within the runner's 60 s. */
 const MAX_FINGERPRINTS = 100;
-const MAX_NAMED = 50;
-/** Where file names are searched; the whole command counts all the same. */
-const MAX_COMMAND = 5_000;
+const MAX_FILES = 200;
+const MAX_TEXT = 200_000;
+const MAX_PATHS = 5_000;
 const MAX_SCRIPT = 16 * 1024 * 1024;
 
-/** Whether `name` is in `text` as a name of its own: "stop.sh" in "hooks/stop.sh;", not in "nonstop.sh". */
-function names(text: string, name: string): boolean {
-  for (let i = text.indexOf(name); i >= 0; i = text.indexOf(name, i + 1))
-    if (!/[\w.-]/.test(text[i - 1] ?? " ") && !/[\w-]/.test(text[i + name.length] ?? " ")) return true;
-  return false;
-}
+const PACKAGE_MANAGERS = ["npm", "pnpm", "yarn", "bun"];
+const SCRIPT = /\.(?:[cm]?[jt]s|sh|py|ps1|cmd|bat|rb|pl)$/i;
 
-/** What a file of the repository holds, or why it cannot be said: a script that becomes unreadable has changed too. */
-function contentOf(root: string, file: string): string {
+/** Every text of a declaration, in a stable order: the files it runs may be named in any field (args, env, options.cwd...). */
+export const texts = (v: unknown): string[] =>
+  typeof v === "string" ? [v] : typeof v === "object" && v !== null ? Object.keys(v).sort().flatMap((k) => texts((v as Record<string, unknown>)[k])) : [];
+
+/** What a file of the repository holds, or why it cannot be said: a script that becomes unreadable has changed too. Undefined when too big. */
+function contentOf(root: string, file: string): string | undefined {
   try {
-    const st = lstatSync(file);
-    const link = st.isSymbolicLink() ? `link ${readlinkSync(file)} ` : "";
     const real = realPath(file);
-    if (!within(real, root)) return `${link}outside`;
-    const { size } = statSync(real);
-    if (!statSync(real).isFile()) return `${link}not a file`;
-    return `${link}${size > MAX_SCRIPT ? `${size} bytes` : createHash("sha256").update(readFileSync(real)).digest("hex")}`;
+    const linked = lstatSync(file).isSymbolicLink();
+    if (!within(real, root)) return `link ${linked ? readlinkSync(file) : ""} outside`;
+    const link = linked ? `link ${rel(root, real)} ` : "";
+    const st = statSync(real);
+    if (!st.isFile()) return `${link}not a file`;
+    return st.size > MAX_SCRIPT ? undefined : `${link}${createHash("sha256").update(readFileSync(real)).digest("hex")}`;
   } catch {
     return "unreadable";
   }
 }
 
+/** The paths a text names, each with its ends ("$DIR/a/b.sh" also names "a/b.sh" and "b.sh"), and the names given without a folder. */
+function pathsIn(text: string): { paths: Set<string>; bare: Set<string> } {
+  const paths = new Set<string>(), bare = new Set<string>();
+  for (const [token] of text.matchAll(/[\w./@+-]+/g)) {
+    const parts = posix.normalize(token).replace(/\.+$/, "").split("/").filter((p) => p !== "" && p !== "." && p !== "..");
+    if (parts.length === 1) bare.add(parts[0]!);
+    for (let i = 0; i < parts.length; i++) paths.add(parts.slice(i).join("/"));
+  }
+  return { paths, bare };
+}
+
 export type Voucher = (rule: string, path: string, id: string, declared: unknown, command: string) => string | undefined;
 
 /**
- * Fingerprints of what a repository declares: the declaration, and the repository files its command names. "It is mine" is
- * said of that content: an ignore gives the fingerprint, and the finding comes back when the script changes.
- * The files are searched in the command, not the command cut into files: quotes, spaces, `cd`, \\ or a variable do not hide them.
+ * Fingerprints of what a repository declares: the declaration, the repository files its command names, and the package.json
+ * scripts it runs. "It is mine" is said of that content: an ignore gives the fingerprint, and the finding comes back when it changes.
+ * The files are searched in the command, not the command cut into files: quotes, `cd`, \\ or a variable do not hide them.
  * Slow and salted as in K003: a command or a script may hold a weak secret, and the fingerprint is shown.
  */
 export function voucher(kata: string, dir: string): Voucher {
   const root = realPath(dir);
   let files: string[] | undefined;
-  let made = 0;
-  return (rule, path, id, declared, command) => {
-    if (++made > MAX_FINGERPRINTS) return undefined;
-    files ??= walk(root).map((f) => rel(root, f));
-    const plain = command.substring(0, MAX_COMMAND).replace(/\\(?= )|["'`]/g, "").replaceAll("\\", "/");
-    const said = plain.toLowerCase();
-    const found = files.filter((f) => names(said, basename(f).toLowerCase()) || (f.includes("/") && names(said, f.toLowerCase().replace(/\.[^./]*$/, ""))));
-    // A path in full tells one file from those of the same name elsewhere.
-    const exact = new Set(found.filter((f) => names(said, f.toLowerCase())).map((f) => basename(f)));
-    const named = new Set(found.filter((f) => !exact.has(basename(f)) || names(said, f.toLowerCase())));
-    // walk() skips dist, build...: a path in full is still followed there, whatever comes before it ($CLAUDE_PROJECT_DIR/dist/x.js).
-    for (const word of plain.split(/[\s;&|()=]+/).filter((_, i) => i < 200)) {
-      const parts = word.split("/").filter((p) => p !== "." && p !== "");
-      for (let i = 0; i < Math.min(parts.length, 10); i++) {
-        const file = parts.slice(i).join("/");
-        if (!parts.includes("..") && lstat(join(root, file))?.isFile()) named.add(file);
+  let scripts: Record<string, unknown> | undefined;
+  const contents = new Map<string, string | undefined>();
+  const made = new Map<string, string>();
+
+  /** The scripts of package.json a text runs, with the ones before and after, followed in turn. */
+  const scriptsIn = (text: string): [string, string][] => {
+    scripts ??= (() => {
+      try {
+        return asObject(asObject(JSON.parse(read(join(root, "package.json")) ?? "{}")).scripts);
+      } catch {
+        return {};
       }
+    })();
+    const found = new Map<string, string>();
+    for (let todo = [text]; todo.length > 0; ) {
+      const now = todo.join("\n"), said = pathsIn(now).bare;
+      todo = [];
+      if (!PACKAGE_MANAGERS.some((p) => said.has(p))) break;
+      for (const [name, value] of Object.entries(scripts))
+        if (typeof value === "string" && !found.has(name) && [name, name.replace(/^(?:pre|post)/, "")].some((n) => said.has(n) || (!/^[\w.@+-]+$/.test(n) && now.includes(n)))) {
+          found.set(name, value);
+          todo.push(value);
+        }
     }
+    return [...found].sort(([a], [b]) => (a < b ? -1 : 1));
+  };
+
+  return (rule, path, id, declared, command) => {
+    const run = scriptsIn(command);
+    const text = [command, ...run.map(([, value]) => value)].join("\n").replace(/\\(?= )|["'`]/g, "").replaceAll("\\", "/");
+    if (text.length > MAX_TEXT) return undefined;
+    files ??= walk(root).map((f) => rel(root, f));
+    const { paths, bare } = pathsIn(text);
+    if (paths.size > MAX_PATHS) return undefined;
+    const lower = (names: Set<string>) => new Set([...names].map((n) => n.toLowerCase()));
+    const [said, alone, plain] = [lower(paths), lower(bare), text.toLowerCase()];
+    // A name the tokens cannot hold (a space, an accent) is searched as it is.
+    const has = (name: string) => said.has(name) || (!/^[\w./@+-]*$/.test(name) && plain.includes(name));
+    const full = new Set(files.filter((f) => f.includes("/") && has(f.toLowerCase())).map((f) => basename(f).toLowerCase()));
+    const named = new Set(files.filter((f) => {
+      const whole = f.toLowerCase(), name = basename(whole), stem = whole.replace(/\.[^./]*$/, "");
+      // A path in full tells one file from those of the same name elsewhere, unless the name is also given alone (cd b && ./run.sh).
+      return has(whole) || (has(name) && (!full.has(name) || alone.has(name))) || (SCRIPT.test(whole) && said.has(stem) && (stem.includes("/") || alone.has(stem)));
+    }));
+    // walk() skips dist, build...: what is named there is followed all the same, also after `cd dist` or with a cwd.
+    const folders: string[] = [];
+    for (const p of paths) {
+      const st = lstat(join(root, p));
+      if (st?.isFile()) named.add(p);
+      else if (st?.isDirectory() && folders.length < 20) folders.push(p);
+    }
+    for (const d of folders) for (const b of [...bare].filter((_, i) => i < 200)) if (lstat(join(root, d, b))?.isFile()) named.add(`${d}/${b}`);
+    if (named.size > MAX_FILES) return undefined;
+
+    const content: [string, string][] = run.map(([name, value]) => [`package.json ${name}`, value]);
     const list = [...named].sort();
-    const content = list.filter((_, i) => i < MAX_NAMED).map((f) => [f, contentOf(root, join(root, f))]);
-    return scryptSync(JSON.stringify([fingerprint({ declared }), command, list.length, content]), `niwa ${kata}\0${rule}\0${path}\0${id}`, 3).toString("hex");
+    for (const f of list) {
+      if (!contents.has(f)) contents.set(f, contentOf(root, join(root, f)));
+      const held = contents.get(f);
+      if (held === undefined) return undefined;
+      content.push([f, held]);
+    }
+    const salt = `niwa ${kata}\0${rule}\0${path}\0${id}`, all = JSON.stringify([fingerprint({ declared }), command, list.length, content]);
+    const key = `${salt}\0${all}`;
+    if (!made.has(key)) {
+      if (made.size >= MAX_FINGERPRINTS) return undefined;
+      made.set(key, scryptSync(all, salt, 3).toString("hex"));
+    }
+    return made.get(key);
   };
 }
+
 /** The finding with its fingerprint, also at the end of its message: never the part cut when the rest is long. */
 export function vouched(f: Finding, print: string | undefined): Finding {
   if (!print) return f;

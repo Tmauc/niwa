@@ -418,3 +418,17 @@ describe("K019 through niwa CLI", () => {
     expect(result.kata).toBe("K019");
   });
 });
+
+test("an accepted group has a fingerprint: it moves with what is in the group, not with the days", () => {
+  const print = (rule: string, over: Record<string, unknown>, now = NOW) => {
+    const res = run(gsFacts([repoSettings("github.com/acme/a", over)]), {}, now) as Partial_;
+    const f = res.findings.find((x) => x.rule === rule)!;
+    return `${f.id} ${f.fingerprint}`;
+  };
+  const people = (...logins: string[]) => ({ collaborators: logins.map((login) => ({ login, role: "write", outside: true })) });
+  expect(print("GH-OUTSIDE-COLLAB", people("bob", "eve"))).toBe(print("GH-OUTSIDE-COLLAB", people("eve", "bob")));
+  expect(print("GH-OUTSIDE-COLLAB", people("bob"))).not.toBe(print("GH-OUTSIDE-COLLAB", people("bob", "eve")));
+  const key = (title: string) => ({ deployKeys: [{ title, readOnly: false, createdAt: daysAgo(400.95, NOW) }] });
+  expect(print("GH-DEPLOY-KEY-WRITE", key("ci"))).toBe(print("GH-DEPLOY-KEY-WRITE", key("ci"), NOW + 3 * 3_600_000));
+  expect(print("GH-DEPLOY-KEY-WRITE", key("ci"))).not.toBe(print("GH-DEPLOY-KEY-WRITE", key("other")));
+});

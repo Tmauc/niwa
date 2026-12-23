@@ -186,8 +186,8 @@ const slashes = (p: string) => p.replaceAll("\\", "/");
  */
 const matches = (i: Ignore, f: Finding, identity: string | null) => {
   const path = slashes(f.path ?? "");
-  // K003, K012 and K014 stop computing fingerprints after their budget, but an id still says nothing of a secret nor of a script.
-  const needsFingerprint = f.fingerprint !== undefined || (i.kata === "K003" && f.rule === "SECRET") || (i.kata === "K012" && f.rule.startsWith("REPO-")) || f.rule === "TASK-FOLDER-OPEN" || f.rule === "DEVCONTAINER-INIT";
+  // K003, K008, K012 and K014 stop computing fingerprints after their budget, but an id still says nothing of a secret nor of a script.
+  const needsFingerprint = f.fingerprint !== undefined || (i.kata === "K003" && f.rule === "SECRET") || (i.kata === "K012" && f.rule.startsWith("REPO-")) || f.rule === "TASK-FOLDER-OPEN" || f.rule === "DEVCONTAINER-INIT" || (i.kata === "K008" && (f.id ?? "").endsWith(" unverified"));
   return (
     (i.identity === undefined || i.identity === identity) &&
     (i.rule === undefined || i.rule === f.rule) &&

@@ -14,7 +14,7 @@ import { type Scope, kataParams } from "../../src/catalog";
 import { type Env, type Json, type Outcome, asObject, envVar, finding, list, lstat, main, noLink, realPath, rel, scopeOf } from "../../src/kit";
 import { clean } from "../../src/redact";
 import type { Finding } from "../../src/run";
-import { type Voucher, vouched, voucher } from "../../src/vouch";
+import { type Voucher, texts, vouched, voucher } from "../../src/vouch";
 import { type EditorExtensionsFacts, type LoadResult, loadEditorExtensions } from "./facts";
 
 export interface Params {
@@ -421,8 +421,16 @@ function commandString(cmd: unknown, args: unknown): string {
   return parts.join(" ");
 }
 
-/** Every text of a declaration: where the files it runs are named, whatever the field (command, args, options.cwd, an OS block). */
-const texts = (v: unknown): string[] => (isString(v) ? [v] : typeof v === "object" && v !== null ? Object.values(v).flatMap(texts) : []);
+/** The tasks a task needs, and those they need in turn: they run first. */
+function needed(task: Json, tasks: unknown[], out = new Set<unknown>()): unknown[] {
+  const wanted = [task, task.linux, task.osx, task.windows].flatMap((b) => texts(asObject(b).dependsOn));
+  for (const t of tasks)
+    if (isObject(t) && t !== task && !out.has(t) && [t.label, t.taskName, t.script].some((n) => isString(n) && wanted.some((w) => w === n || w.endsWith(`: ${n}`)))) {
+      out.add(t);
+      needed(t, tasks, out);
+    }
+  return [...out];
+}
 
 const vouchedFor = (voucherOf: Voucher, f: Finding, declared: unknown) =>
   vouched(f, voucherOf(f.rule, f.path!, f.id!, declared, texts(declared).join("\n")));
@@ -458,8 +466,8 @@ function taskFindings(doc: Json, path: string, voucherOf: Voucher): Finding[] {
         `task "${id}" runs automatically when the folder is opened (${shownCmd}). Review it; remove runOptions.runOn: "folderOpen" from ${path} if untrusted or unnecessary.`,
         path,
         id,
-        // With what applies to every task (options.shell, an OS block); the tasks it depends on run first: all of them, then.
-      ), [raw, { ...doc, tasks: raw.dependsOn === undefined ? undefined : tasks }]),
+        // With what applies to every task (options.shell, an OS block, inputs).
+      ), [raw, { ...doc, tasks: needed(raw, tasks) }]),
     );
   });
   return out;

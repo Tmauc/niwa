@@ -8,7 +8,8 @@
 import { dirname, join, basename } from "node:path";
 import { kataParams } from "../../src/catalog";
 import { type Env, NO_POWERSHELL, type Outcome, asObject, finding, list, listOf, lostCounts, lstat, main, powershell, read, realPath, run } from "../../src/kit";
-import type { Finding } from "../../src/run";
+import { type Finding, fingerprint } from "../../src/run";
+import { vouched } from "../../src/vouch";
 
 export interface Params {
   allowedListeners: string[];
@@ -246,10 +247,10 @@ export function sudoersFindings(root: string, uid: number, gids: number[], param
       if (!subject) continue;
       const matches = subject === "ALL" || usernames.has(subject) || (subject.startsWith("%") && userGroups.has(subject.slice(1)));
       if (matches) {
-        out.push(finding("SUDO-NOPASSWD", "high",
+        // Every one: a second rule, wider, must not hide behind the first, nor behind an ignore of the first.
+        out.push(vouched(finding("SUDO-NOPASSWD", "high",
           `passwordless sudo rule for "${subject}" in ${display}: any process running as this user can escalate to root without a password. Remove NOPASSWD (use visudo) or enable the allowPasswordlessSudo parameter in kata.K005 if intentional.`,
-          display, subject));
-        break;
+          display, subject), fingerprint({ line: line.replace(/\s+/g, " ") })));
       }
     }
   }
