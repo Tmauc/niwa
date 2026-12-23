@@ -69,7 +69,7 @@ test("one Bun version, the same install rules in each tool, no runtime dependenc
   expect(pkg.dependencies).toBeUndefined();
   for (const tool of TOOLS) {
     // Beside each launcher, which gives it to Bun: the file of the folder it is called from is never read.
-    expect(read(tool, "bunfig.toml")).toBe(read("bunfig.toml"));
+    expect(read(tool, "bunfig.toml")).toBe(read("bunfig.toml").split("\n[test]")[0]!);
     expect(readdirSync(join(ROOT, tool))).not.toContain("package.json");
   }
 });

@@ -1,8 +1,8 @@
 // A fabricated registry and OSV on loopback, and a real gate in front of them: nothing here is a mock of mon.
 import { gzipSync } from "node:zlib";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tempDir as makeTempDir } from "../../test/temp";
 import { cratesFrom } from "../src/gate/crates";
 import { openGate } from "../src/gate/gate";
 import { openOsv } from "../src/gate/osv";
@@ -10,7 +10,7 @@ import { serve } from "../src/gate/server";
 import { type Entry, openLog } from "../src/log";
 import { type Policy, policyReader } from "../src/policy";
 
-export const tempDir = () => mkdtempSync(join(tmpdir(), "mon-test-"));
+export const tempDir = () => makeTempDir("mon-test-");
 export const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 
 /** Keep Windows runtime env vars (SystemRoot, ComSpec, TEMP, …) while isolating HOME/USERPROFILE. */
