@@ -105,6 +105,8 @@ export function lostCounts(raw: unknown): [string, number][] {
 export const NO_HOOKS = (platform: NodeJS.Platform = process.platform) => (platform === "win32" ? "NUL" : "/dev/null");
 
 const GIT_SAFE = [
+  // A replaced commit or blob (refs/replace) would hide what is really there.
+  "--no-replace-objects",
   "--no-pager",
   "--no-optional-locks",
   ...["core.fsmonitor=false", `core.hooksPath=${NO_HOOKS()}`, "core.pager=cat", "diff.external=", "log.showSignature=false", "core.sshCommand=false", "protocol.allow=never", "credential.helper="].flatMap((c) => ["-c", c]),
@@ -121,10 +123,10 @@ const gitEnv = (env: Env): Env => ({
 
 /**
  * git in read-only, hardened mode (see GIT_SAFE). Output without trailing whitespace. A failure,
- * timeout included, throws unless its exit code is in `allowed` (git config: 1 when the key is unset).
+ * timeout included, throws unless its exit code is in `allowed` (git config: 1 when the key is unset). `extra`: more variables.
  */
-export function git(repo: string, args: string[], env: Env, allowed: number[] = [0]): { code: number; out: string } {
-  const r = run("git", [...GIT_SAFE, "-C", repo, ...args], gitEnv(env));
+export function git(repo: string, args: string[], env: Env, allowed: number[] = [0], extra: Env = {}): { code: number; out: string } {
+  const r = run("git", [...GIT_SAFE, "-C", repo, ...args], { ...gitEnv(env), ...extra });
   if (!r) throw new Error("git not found");
   if (r.code === null || !allowed.includes(r.code)) throw new Error(`git ${args[0]} failed${r.code === null ? " (timed out)" : ` (exit ${r.code})`}: ${repo}`);
   return { code: r.code, out: r.out.trimEnd() };

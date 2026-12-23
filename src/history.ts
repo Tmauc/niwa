@@ -144,7 +144,7 @@ const ignore = (v: unknown): Ignore => {
 };
 
 const result = (v: unknown): CheckResult => {
-  const r = obj(v, "result", ["kata", "target", "identity", "label", "scope", "perimeter", "status", "findings", "covered", "reason", "error", "ignored", "expiredIgnores"]);
+  const r = obj(v, "result", ["kata", "target", "identity", "label", "scope", "perimeter", "status", "findings", "covered", "reason", "error", "ignored", "original", "expiredIgnores"]);
   return {
     kata: matching(r.kata, KATA, "kata"),
     target: nullable(r.target, "target", 1000),
@@ -158,6 +158,10 @@ const result = (v: unknown): CheckResult => {
     ...opt(r, "reason", (x, w) => text(x, w)),
     ...opt(r, "error", (x, w) => text(x, w)),
     ...opt(r, "ignored", (x, w) => list(x, w).map((y) => ({ ...finding(y, [...FINDING, "reason"]), reason: text((y as Obj).reason, "reason") }))),
+    ...opt(r, "original", (x, w) => {
+      const o = obj(x, w, ["parent", "count"]);
+      return { parent: text(o.parent, w, 200), count: Number.isSafeInteger(o.count) && (o.count as number) > 0 ? (o.count as number) : bad(w) };
+    }),
     ...opt(r, "expiredIgnores", (x, w) => list(x, w).map(ignore)),
   };
 };

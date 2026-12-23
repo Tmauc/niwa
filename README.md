@@ -224,7 +224,18 @@ A script is a `.ts` file (run with Bun) or any executable. It runs from its kata
 
 ## Reference
 
-### Target identity
+### Forks
+
+In a fork, K001 and K003 report only what its owner brought. niwa runs the same check on the original project, as it was
+where the owner started (written in a temporary folder, from the objects of the clone), and leaves out every finding that is
+already there: they are counted (`original: { parent, count }` in `--json`, one line in the terminal), not detailed. What is
+not committed yet counts too. The other kata keep everything: a task that runs when the folder is opened is a risk here,
+whoever wrote it.
+
+`ido collect --github <owner>` says which repositories are forks and where their branches started (`forks` of the facts file).
+Without it, or when the clone holds none of these commits, niwa reports everything.
+
+## Target identity
 
 Findings are keyed by target identity, so a moved or re-cloned repository keeps its findings and ignores:
 
@@ -235,7 +246,7 @@ Findings are keyed by target identity, so a moved or re-cloned repository keeps 
 | Repository without network remote and without commit, or shallow clone | none: kata `skipped` | |
 | `machine` kata | `machine:<name>`: the `LocalHostName` on macOS, otherwise the hostname, otherwise `unknown` | the identity |
 
-**Result per kata** (`--json`): `kata`, `target`, `identity`, `label`, `scope` (`machine` or `repo`), `perimeter` (fingerprint of what the kata checked: its parameters, plus the folders read for K011), `status` (`ok`, `findings`, `skipped` or `error`), `findings` (each with a unique key `identity|kata|rule|path|id`), `covered` (K013: the repositories read), `reason` or `error` (K013 may have both an error and findings: incomplete facts), and depending on the config `ignored` and `expiredIgnores`.
+**Result per kata** (`--json`): `kata`, `target`, `identity`, `label`, `scope` (`machine` or `repo`), `perimeter` (fingerprint of what the kata checked: its parameters, plus the folders read for K011), `status` (`ok`, `findings`, `skipped` or `error`), `findings` (each with a unique key `identity|kata|rule|path|id`), `covered` (K013: the repositories read), `reason` or `error` (K013 may have both an error and findings: incomplete facts), depending on the config `ignored` and `expiredIgnores`, and in a fork `original` (see [Forks](#forks)).
 
 ### History, diffs and report
 

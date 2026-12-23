@@ -69,6 +69,8 @@ export interface CheckResult {
   error?: string;
   /** Findings an active ignore of the config covers, with its reason. */
   ignored?: (Finding & { key: string; reason: string })[];
+  /** In a fork: how many findings are on parts left as in the original project (see forks.ts). */
+  original?: { parent: string; count: number };
   /** Exceptions of the config past their `until` date: they no longer apply. */
   expiredIgnores?: Ignore[];
 }

@@ -50,7 +50,7 @@ const noMarkers = (out: unknown) => {
 describe("K018 command & config parsers", () => {
   test("detectFromCommand recognizes backup jobs and strips wrappers without leaking secrets", () => {
     expect(
-      detectFromCommand(`env RESTIC_PASSWORD=${SECRET_PASS} nice -n 10 /usr/bin/restic -r s3:https://u:${SECRET_URL_PW}@s3.example.invalid/b backup /home/mauc`),
+      detectFromCommand(`env RESTIC_PASSWORD=${SECRET_PASS} nice -n 10 /usr/bin/restic -r s3:https://u:${SECRET_URL_PW}@s3.example.invalid/b backup /home/me`),
     ).toEqual({ tool: "restic", localPath: undefined });
     expect(detectFromCommand("restic -r /mnt/usb/restic backup /home")).toEqual({
       tool: "restic",
@@ -65,7 +65,7 @@ describe("K018 command & config parsers", () => {
       localPath: undefined,
     });
     expect(detectFromCommand("/bin/sh -c 'borgmatic --verbosity 1'")).toEqual({ tool: "borgmatic" });
-    expect(detectFromCommand("kopia snapshot create /home/mauc")).toEqual({ tool: "kopia" });
+    expect(detectFromCommand("kopia snapshot create /home/me")).toEqual({ tool: "kopia" });
     expect(detectFromCommand(`duplicity /home sftp://alice:${SECRET_URL_PW}@host.invalid/bak`)).toEqual({
       tool: "duplicity",
       localPath: undefined,
@@ -74,7 +74,7 @@ describe("K018 command & config parsers", () => {
       tool: "duplicity",
       localPath: "/mnt/ext/dup",
     });
-    expect(detectFromCommand("rclone sync /home/mauc remote:bucket --exclude .cache")).toEqual({
+    expect(detectFromCommand("rclone sync /home/me remote:bucket --exclude .cache")).toEqual({
       tool: "rclone",
       localPath: undefined,
     });
