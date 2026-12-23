@@ -9,7 +9,8 @@ import { type Ignore, applyIgnores } from "../../src/config";
 import { type Edit, diffText, misplaced, readText, refusals, writeVerified } from "../../src/edit";
 import { clean } from "../../src/redact";
 import { type CheckResult, type Finding, runCheck } from "../../src/run";
-import { type Params, walk } from "./check";
+import type { Params } from "./check";
+import { walk } from "../../src/kit";
 import { BY_HAND, FIXERS, type Fix, NEXT, type Repo } from "./fixes";
 
 export { unexpected };

@@ -23,6 +23,8 @@
 
 **Check:** `niwa check K012`.
 
+**A hook or a server that is yours.** The finding gives a `fingerprint` of what the repository declares (the command, the event, the matcher, the settings) and of the repository files its command names, however it writes them. An `ignore` by `id` must give it too: it stops applying when one of them changes, so a script modified later is reported again. Not followed: what a script calls in turn, `npm run x`, `python -m x`, a folder run as a program, `cd dist && ./x.sh`.
+
 **Apply:** by hand, according to each finding's message: remove the hook or the server from the repository (or add an `ignore` if it is intended), pin the version, move the secret into an environment variable and revoke it if it may have leaked, review then clean the instruction file.
 
 **Limits:** no analysis of what a server or a hook does; only MCP servers are inventoried, not hooks or skills; Codex hooks and Gemini CLI extensions are not read; a secret is recognized by niwa's shared masking (names like `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*_KEY`, known tokens, URL credentials), not by entropy; a value shorter than 8 characters is ignored.
