@@ -258,6 +258,24 @@ async function readDependabotAlerts(owner: string, name: string, get: GithubGet)
   }
 }
 
+async function readAutomatedSecurityFixes(owner: string, name: string, get: GithubGet): Promise<FieldResult<boolean | null>> {
+  try {
+    const raw = await get(`repos/${owner}/${name}/automated-security-fixes`);
+    if (!isObject(raw) || typeof raw.enabled !== "boolean" || typeof raw.paused !== "boolean") {
+      return { kind: "error", message: "unexpected automated-security-fixes response" };
+    }
+    // Paused updates are not applying security fixes automatically.
+    return { kind: "ok", value: raw.enabled && !raw.paused };
+  } catch (error) {
+    const status = statusOf(error);
+    const detail = detailOf(error);
+    if (status === 403 && PLAN_LIMIT.test(detail)) return { kind: "ok", value: null, notOffered: true };
+    // GitHub returns 404 both when disabled and when unauthorized: never guess false.
+    if (isAccessDenied(status)) return { kind: "unreadable" };
+    return { kind: "error", message: messageOf(error) };
+  }
+}
+
 async function readPrivateVulnReporting(owner: string, name: string, visibility: string, get: GithubGet): Promise<FieldResult<boolean | null>> {
   if (visibility !== "public") return { kind: "ok", value: null };
   try {
@@ -357,6 +375,7 @@ const emptyRepo = (identity: string, entry: ListedGithubRepo, unreadable: string
   secretScanning: null,
   pushProtection: null,
   dependabotAlerts: null,
+  automatedSecurityFixes: null,
   privateVulnerabilityReporting: null,
   deployKeys: null,
   webhooks: null,
@@ -365,6 +384,7 @@ const emptyRepo = (identity: string, entry: ListedGithubRepo, unreadable: string
 
 const ALL_FIELDS = [
   "actions",
+  "automatedSecurityFixes",
   "collaborators",
   "dependabotAlerts",
   "deployKeys",
@@ -427,11 +447,12 @@ async function collectRepoSettings(
     absent.add("pushProtection");
   }
 
-  const [classicRes, rulesetRes, actionsRes, dependabotRes, pvrRes, keysRes, hooksRes, collabRes] = await Promise.all([
+  const [classicRes, rulesetRes, actionsRes, dependabotRes, autoFixesRes, pvrRes, keysRes, hooksRes, collabRes] = await Promise.all([
     defaultBranch ? readClassicProtection(owner, entry.name, defaultBranch, get) : Promise.resolve<FieldResult<BranchProtectionFacts | null>>({ kind: "ok", value: null }),
     defaultBranch ? readRulesetProtection(owner, entry.name, defaultBranch, get) : Promise.resolve<FieldResult<BranchProtectionFacts | null>>({ kind: "ok", value: null }),
     readActions(owner, entry.name, get),
     readDependabotAlerts(owner, entry.name, get),
+    readAutomatedSecurityFixes(owner, entry.name, get),
     readPrivateVulnReporting(owner, entry.name, visibility, get),
     readDeployKeys(owner, entry.name, get),
     readWebhooks(owner, entry.name, get),
@@ -450,6 +471,8 @@ async function collectRepoSettings(
 
   const actions = record("actions", actionsRes, null);
   const dependabotAlerts = record("dependabotAlerts", dependabotRes, null);
+  const automatedSecurityFixes = record("automatedSecurityFixes", autoFixesRes, null);
+  if (autoFixesRes.kind === "ok" && autoFixesRes.notOffered) notOffered.add("automatedSecurityFixes");
   const privateVulnerabilityReporting = record("privateVulnerabilityReporting", pvrRes, null);
   const deployKeys = record("deployKeys", keysRes, null);
   const webhooks = record("webhooks", hooksRes, null);
@@ -469,6 +492,7 @@ async function collectRepoSettings(
     secretScanning,
     pushProtection,
     dependabotAlerts,
+    automatedSecurityFixes,
     privateVulnerabilityReporting,
     deployKeys,
     webhooks,

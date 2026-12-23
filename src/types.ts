@@ -135,6 +135,7 @@ export interface GithubRepoSettingsFacts {
   secretScanning: boolean | null;
   pushProtection: boolean | null;
   dependabotAlerts: boolean | null;
+  automatedSecurityFixes: boolean | null;
   privateVulnerabilityReporting: boolean | null;
   deployKeys: DeployKeyFacts[] | null;
   webhooks: WebhookFacts[] | null;

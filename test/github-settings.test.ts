@@ -82,6 +82,7 @@ const fullOrgTable = (name = "app", detailOver: Record<string, unknown> = {}, br
     [`repos/acme/${name}/actions/permissions`]: { enabled: true, allowed_actions: "all", sha_pinning_required: false },
     [`repos/acme/${name}/actions/permissions/workflow`]: { default_workflow_permissions: "write", can_approve_pull_request_reviews: true },
     [`repos/acme/${name}/vulnerability-alerts`]: null,
+    [`repos/acme/${name}/automated-security-fixes`]: { enabled: true, paused: false },
     [`repos/acme/${name}/private-vulnerability-reporting`]: { enabled: true },
     [`repos/acme/${name}/keys?per_page=100&page=1`]: [
       { title: "deploy-ci", read_only: false, created_at: "2024-01-01T00:00:00Z", key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAASECRETKEY" },
@@ -105,7 +106,7 @@ describe("ido --settings", () => {
     const { code, facts } = await cli(["collect", "--github", "acme"], healthy(api(fullOrgTable(), asked)));
     expect(code).toBe(0);
     expect(facts!.githubSettings).toBeUndefined();
-    expect(asked.some((e) => /\/protection|\/rules\/|\/actions\/|\/hooks|\/keys|\/collaborators|\/vulnerability-alerts/.test(e))).toBe(false);
+    expect(asked.some((e) => /\/protection|\/rules\/|\/actions\/|\/hooks|\/keys|\/collaborators|\/vulnerability-alerts|\/automated-security-fixes/.test(e))).toBe(false);
   });
 
   test("--settings without --github exits 2", async () => {
@@ -149,6 +150,7 @@ describe("ido --settings", () => {
       secretScanning: true,
       pushProtection: false,
       dependabotAlerts: true,
+      automatedSecurityFixes: true,
       privateVulnerabilityReporting: true,
       deployKeys: [{ title: "deploy-ci", readOnly: false, createdAt: "2024-01-01T00:00:00Z" }],
       webhooks: [{ host: "hooks.example.com", insecureSsl: true, active: true }],
@@ -254,6 +256,49 @@ describe("ido --settings", () => {
     expect(r2.facts.repos[0]!.unreadable).toEqual(["dependabotAlerts"]);
   });
 
+  test("automated-security-fixes: paused counts as false, 404/403 are unreadable, plan 403 is notOffered, bad body errors", async () => {
+    const paused = fullOrgTable();
+    paused["repos/acme/app/automated-security-fixes"] = { enabled: true, paused: true };
+    const rPaused = await collectGithubSettings(["acme"], api(paused));
+    expect(rPaused.facts.complete).toBe(true);
+    expect(rPaused.facts.repos[0]!.automatedSecurityFixes).toBe(false);
+
+    const disabled = fullOrgTable();
+    disabled["repos/acme/app/automated-security-fixes"] = { enabled: false, paused: false };
+    const rDisabled = await collectGithubSettings(["acme"], api(disabled));
+    expect(rDisabled.facts.complete).toBe(true);
+    expect(rDisabled.facts.repos[0]!.automatedSecurityFixes).toBe(false);
+
+    const notFound = fullOrgTable();
+    notFound["repos/acme/app/automated-security-fixes"] = httpError(404, "Not Found");
+    const r404 = await collectGithubSettings(["acme"], api(notFound));
+    expect(r404.facts.complete).toBe(false);
+    expect(r404.facts.repos[0]!.automatedSecurityFixes).toBeNull();
+    expect(r404.facts.repos[0]!.unreadable).toEqual(["automatedSecurityFixes"]);
+
+    const forbidden = fullOrgTable();
+    forbidden["repos/acme/app/automated-security-fixes"] = httpError(403, "Forbidden");
+    const r403 = await collectGithubSettings(["acme"], api(forbidden));
+    expect(r403.facts.complete).toBe(false);
+    expect(r403.facts.repos[0]!.automatedSecurityFixes).toBeNull();
+    expect(r403.facts.repos[0]!.unreadable).toEqual(["automatedSecurityFixes"]);
+
+    const plan = fullOrgTable();
+    plan["repos/acme/app/automated-security-fixes"] = httpError(403, "Upgrade to GitHub Pro to enable this feature.");
+    const rPlan = await collectGithubSettings(["acme"], api(plan));
+    expect(rPlan.facts.complete).toBe(true);
+    expect(rPlan.facts.repos[0]!.automatedSecurityFixes).toBeNull();
+    expect(rPlan.facts.repos[0]!.notOffered).toEqual(["automatedSecurityFixes"]);
+
+    const badBody = fullOrgTable();
+    badBody["repos/acme/app/automated-security-fixes"] = { enabled: true };
+    const rBad = await collectGithubSettings(["acme"], api(badBody));
+    expect(rBad.facts.complete).toBe(false);
+    expect(rBad.facts.repos[0]!.automatedSecurityFixes).toBeNull();
+    expect(rBad.facts.repos[0]!.unreadable).toEqual(["automatedSecurityFixes"]);
+    expect(rBad.errors.some((e) => e.message.includes("unexpected automated-security-fixes response"))).toBe(true);
+  });
+
   test("archived repos and forks are kept with metadata only and never queried for settings", async () => {
     const asked: string[] = [];
     const t: Record<string, unknown> = {
@@ -283,6 +328,7 @@ describe("ido --settings", () => {
       "repos/alice/solo/rules/branches/main?per_page=100&page=1": [],
       "repos/alice/solo/actions/permissions": { enabled: false, sha_pinning_required: true },
       "repos/alice/solo/vulnerability-alerts": null,
+      "repos/alice/solo/automated-security-fixes": { enabled: true, paused: false },
       "repos/alice/solo/private-vulnerability-reporting": { enabled: false },
       "repos/alice/solo/keys?per_page=100&page=1": [],
       "repos/alice/solo/hooks?per_page=100&page=1": [],

@@ -111,13 +111,15 @@ extensions and never sends an extension name. Both lists are cached for 24 hours
 central directory (stored and deflate entries only, bounded sizes and CRC-32 checks).
 
 With `--github <owner> --settings`, ido sends read-only `GET` requests through `gh api` for branch protection and
-rulesets, Actions permissions, security & analysis flags, Dependabot alerts, private vulnerability reporting (public
+rulesets, Actions permissions, security & analysis flags, Dependabot alerts, automated security fixes (Dependabot
+security updates; `paused: true` counts as `false`), private vulnerability reporting (public
 repos only), deploy keys, webhooks, and collaborators (archived repositories and forks keep their metadata only and
 are not queried further). Deploy key material, webhook paths/queries/userinfo/secrets, and collaborator email addresses
 are **never** stored. A field the token may not read (`403` or `404` meaning "no right") goes in `unreadable` and sets
 `githubSettings.complete` to `false` (exit 3), never assumed clean: classic branch protection `404` is treated as
-unprotected only when GitHub answers `"Branch not protected"`, and `vulnerability-alerts` `404` is treated as disabled
-only when GitHub answers `"Vulnerability alerts are disabled."`. Fine-grained PAT permissions for a complete reading:
+unprotected only when GitHub answers `"Branch not protected"`, `vulnerability-alerts` `404` is treated as disabled
+only when GitHub answers `"Vulnerability alerts are disabled."`, and `automated-security-fixes` `404` is treated as
+unreadable (GitHub also uses `404` when permission is missing). Fine-grained PAT permissions for a complete reading:
 **Metadata** (read), **Administration** (read), and **Webhooks** (read).
 
 A name **never** leaves, at any version, when at least one lockfile takes it from a registry that is not the public
