@@ -38,7 +38,7 @@ const usable = process.platform === "linux" && Bun.which("bwrap") !== null;
 
 describe.skipIf(!usable)("07: ~/.config/git/credentials", () => {
   test("~/.config/git/credentials is empty inside the sandbox while ~/.config/git/ignore remains readable", () => {
-    const base = resolve(import.meta.dir, "../node_modules/.mon-test");
+    const base = resolve(import.meta.dir, "../../node_modules/.mon-test");
     mkdirSync(base, { recursive: true });
     const root = mkdtempSync(join(base, "atk07-"));
     folders.push(root);

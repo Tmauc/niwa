@@ -29,7 +29,7 @@ const diag = (label: string, r: RunResult) =>
   `${label}\n  exit=${r.code}\n  stdout=${JSON.stringify(r.out)}\n  stderr=${JSON.stringify(r.err)}`;
 
 function setup(label = "mac") {
-  const base = resolve(import.meta.dir, "../node_modules/.mon-test");
+  const base = resolve(import.meta.dir, "../../node_modules/.mon-test");
   mkdirSync(base, { recursive: true });
   const root = realpathSync(mkdtempSync(join(base, `${label}-`)));
   folders.push(root);

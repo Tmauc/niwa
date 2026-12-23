@@ -119,7 +119,7 @@ function readRecentCrashReport(programName: string): string {
 
 describe.skipIf(process.platform !== "darwin")("00 macOS Seatbelt startup diagnostics", () => {
   test("baseline binaries start under the real Seatbelt profile (diagnoses failures in one run)", () => {
-    const base = resolve(import.meta.dir, "../node_modules/.mon-test");
+    const base = resolve(import.meta.dir, "../../node_modules/.mon-test");
     mkdirSync(base, { recursive: true });
     const root = realpathSync(mkdtempSync(join(base, "diag-")));
     folders.push(root);

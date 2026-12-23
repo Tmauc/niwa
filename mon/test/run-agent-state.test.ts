@@ -9,7 +9,7 @@ const folders: string[] = [];
 afterEach(() => { for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 function setup(agent: string) {
-  const base = resolve(import.meta.dir, "../node_modules/.mon-test");
+  const base = resolve(import.meta.dir, "../../node_modules/.mon-test");
   mkdirSync(base, { recursive: true });
   const root = realpathSync(mkdtempSync(join(base, "atk05-")));
   folders.push(root);

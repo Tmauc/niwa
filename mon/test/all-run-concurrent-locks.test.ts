@@ -8,7 +8,7 @@ const folders: string[] = [];
 afterEach(() => { for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 test.skipIf(process.platform !== "linux" || !Bun.which("bwrap"))("a second run keeps its locks when the first one ends, and the last one leaves nothing", async () => {
-  const base = resolve(import.meta.dir, "../node_modules/.mon-test");
+  const base = resolve(import.meta.dir, "../../node_modules/.mon-test");
   mkdirSync(base, { recursive: true });
   // A space: the kernel writes it \040 in the mount table.
   const dir = mkdtempSync(join(base, "run two-"));

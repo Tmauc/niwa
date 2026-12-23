@@ -13,7 +13,7 @@ afterEach(() => { for (const dir of folders.splice(0)) rmSync(dir, { recursive: 
 
 function setup() {
   // Not under /tmp, which the sandbox hides, but in the ignored folder of this repository.
-  const base = resolve(import.meta.dir, "../node_modules/.mon-test"); mkdirSync(base, { recursive: true });
+  const base = resolve(import.meta.dir, "../../node_modules/.mon-test"); mkdirSync(base, { recursive: true });
   const root = mkdtempSync(join(base, "run-")); folders.push(root);
   const home = join(root, "home"), project = join(root, "project");
   const put = (path: string, text = "FAKE-CANARY\n") => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
