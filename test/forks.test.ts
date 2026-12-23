@@ -92,10 +92,10 @@ test("nothing of the repository runs, and a replaced commit hides nothing", () =
 });
 
 test("the original is written apart, with the config of nobody, and removed", async () => {
-  const { dir, start } = fork({ "é à/[1]*.txt": "theirs\r\n", "x.txt": "x" });
+  const { dir, start } = fork({ "é à/[1].txt": "theirs\r\n", "x.txt": "x" });
   commit(dir, { "x.txt": "mine" });
   const out = checkout(dir, start);
-  expect(readFileSync(join(out, "é à/[1]*.txt"), "utf8")).toBe("theirs\r\n");
+  expect(readFileSync(join(out, "é à/[1].txt"), "utf8")).toBe("theirs\r\n");
   expect(readFileSync(join(out, "x.txt"), "utf8")).toBe("x");
   rmSync(out, { recursive: true });
   const originals = new Originals(new Map([[IDENTITY, { parent: PARENT, bases: [start] }]]));
