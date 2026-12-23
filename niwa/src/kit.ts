@@ -298,6 +298,17 @@ export const asObject = (value: unknown): Json => (typeof value === "object" && 
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".venv", "venv", "__pycache__", ".turbo", "coverage", "target"]);
 
+/** Files under dir; an unreadable folder is passed over, links and special files are listed but read() skips them. */
+export function walk(dir: string, out: string[] = []): string[] {
+  for (const entry of list(dir) ?? []) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (!SKIP_DIRS.has(entry.name)) walk(full, out);
+    } else out.push(full);
+  }
+  return out;
+}
+
 /**
  * Files under dir whose name is in `names`, sorted; heavy folders (node_modules, .git, builds) not
  * entered. Symbolic links are followed only with `follow` (a skills folder of the user often links

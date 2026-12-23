@@ -186,6 +186,8 @@ describe("masked before cut", () => {
     "src/run.ts: .slice(0, 16);",
     // a list of code points (U+202E)
     'kata/K012-agent-extensions/check.ts: const codes = [...new Set(found.map((m) => `U+${m[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`))].slice(0, 5).join(", ");',
+    // Searched for file names, never shown.
+    'kata/K012-agent-extensions/check.ts: const plain = command.substring(0, MAX_COMMAND).replace(/\\\\(?= )|["\'`]/g, "").replaceAll("\\\\", "/");',
   ];
 
   test("no truncation applied to a text before masking", () => {

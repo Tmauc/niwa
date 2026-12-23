@@ -5,7 +5,7 @@
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
 import { kataParams } from "../../src/catalog";
-import { type Json, asObject, list, noLink, read } from "../../src/kit";
+import { type Json, asObject, list, noLink, read, walk } from "../../src/kit";
 import { clean } from "../../src/redact";
 import type { Finding, Severity } from "../../src/run";
 
@@ -18,7 +18,6 @@ export interface Params {
 export const DEFAULTS = kataParams<Params>(import.meta.dir);
 const FAMILIES = ["js", "python", "docker", "ci", "dependabot"];
 
-const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".venv", "venv", "__pycache__", ".turbo", "coverage"]);
 const SEMVER = /^\d+\.\d+\.\d+$/;
 const SHA = /^[0-9a-f]{40}$/;
 
@@ -61,17 +60,6 @@ export const SEVERITY: Record<string, Severity> = {
   "DEPS-BOT": "low",
   "DEPS-COOLDOWN": "low",
 };
-
-/** Files under dir; an unreadable folder is passed over, links and special files are listed but read() skips them. */
-export function walk(dir: string, out: string[] = []): string[] {
-  for (const entry of list(dir) ?? []) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) walk(full, out);
-    } else out.push(full);
-  }
-  return out;
-}
 
 /** Top-level `key: value` pairs of a simple YAML file (no nesting parsed). */
 export function topKeys(yaml: string): Record<string, string> {
