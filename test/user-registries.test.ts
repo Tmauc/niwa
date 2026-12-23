@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Facts } from "../src/types";
+import { loadUserRegistries } from "../src/user-registries";
 import { cli, npmLock, packument, repo, tempDir, tree, world } from "./helpers";
 
 const runWithHome = async (args: string[], outside: Parameters<typeof cli>[1], fakeHome: string, extra: Record<string, string> = {}) => {
@@ -188,4 +189,15 @@ snapshots:
     expect(all).not.toContain("SUPER_SECRET_CARGO");
     expect(all).not.toContain("SUPER_SECRET_UV");
   });
+});
+
+test("the local gate of mon makes nothing private; any other host in its block, or around it, still does", () => {
+  const block = (line: string) => `# mon:begin (mon uninstall removes this block)\n${line}\n# mon:end\n`, gate = "http://127.0.0.1:4874";
+  const load = (npmrc: string) => loadUserRegistries({ HOME: tree(tempDir(), {
+    ".npmrc": npmrc, ".config/uv/uv.toml": block(`[[index]]\nurl = "${gate}/pypi/simple/"\ndefault = true`), ".config/pip/pip.conf": block(`[global]\nindex-url = ${gate}/pypi/simple/`),
+    ".cargo/config.toml": block(`[source.crates-io]\nreplace-with = "mon"\n[source.mon]\nregistry = "sparse+${gate}/crates/"`),
+  }) });
+  const ours = load(`prefix=/x\n${block(`registry=${gate}/npm/\nomit-lockfile-registry-resolved=true`)}@acme:registry=https://npm.acme.example/\n`);
+  expect([ours.npm.defaultPrivate, ours.pypi.defaultPrivate, ours.cargo.cratesIoReplaced, [...ours.npm.scopes]]).toEqual([false, false, false, ["@acme"]]);
+  for (const npmrc of [block("registry=https://npm.acme.example/"), `registry=https://npm.acme.example/\n${block(`registry=${gate}/npm/`)}`, `registry=${gate}/npm/`]) expect(load(npmrc).npm.defaultPrivate).toBe(true);
 });

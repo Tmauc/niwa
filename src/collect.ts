@@ -4,6 +4,7 @@ import { scopeOf } from "./changes";
 import { type Config, matcher } from "./config";
 import { editorExtensions } from "./editors";
 import { Cache, type Env, cacheDir } from "./files";
+import { collectGithubSettings } from "./github-settings";
 import { HTTP, type HttpOptions } from "./http";
 import { isForeign, lockfilesOf, parseLockfile } from "./lockfiles";
 import { advisories } from "./osv";
@@ -68,6 +69,7 @@ async function readRepo(repo: Repo, seen: Seen[], errors: FactError[], userRegis
 
 export interface CollectOptions {
   editors?: boolean;
+  settings?: boolean;
 }
 
 export async function collect(config: Config, env: Env, { endpoints, http, github }: Outside, options: CollectOptions = {}): Promise<Facts> {
@@ -95,13 +97,15 @@ export async function collect(config: Config, env: Env, { endpoints, http, githu
     isPrivateName: (name: string) => privateNames.has(`npm|${name.toLowerCase()}`) || isPrivate(name),
     isUserPrivateScope: (name: string) => userRegistries.npm.scopes.has(scopeOf(name)),
   };
-  const [osv, registries, editors] = await Promise.all([
+  const [osv, registries, editors, ghSettings] = await Promise.all([
     advisories(endpoints.osv, lookups, cache, http),
     registryFacts(lookups, endpoints, cache, http, npmPrivacy),
     options.editors ? editorExtensions(endpoints, cache, http) : Promise.resolve(undefined),
+    options.settings && config.github.length > 0 ? collectGithubSettings(config.github, github) : Promise.resolve(undefined),
   ]);
   errors.push(...osv.errors.map((message) => ({ scope: "osv", message })), ...registries.errors);
   if (editors) errors.push(...editors.errors.map((message) => ({ scope: "editor-extensions", message })));
+  if (ghSettings) errors.push(...ghSettings.errors);
 
   // A package with a fact missing makes every repository locking it incomplete.
   // A source:<host>/<owner> error makes every repository of that owner incomplete (Amendment 2).
@@ -129,5 +133,6 @@ export async function collect(config: Config, env: Env, { endpoints, http, githu
     repos: read,
     packages,
     ...(editors ? { editorExtensions: editors.facts } : {}),
+    ...(ghSettings ? { githubSettings: ghSettings.facts } : {}),
   };
 }

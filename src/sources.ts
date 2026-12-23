@@ -4,7 +4,7 @@ import { join, posix, relative, sep } from "node:path";
 import { git } from "./git";
 import { repoIdentity } from "./identity";
 import { lockfilesOf } from "./lockfiles";
-import { asArray, asObject, asString, isObject, messageOf, pool } from "./types";
+import { asArray, asObject, asString, clean, isObject, messageOf, pool } from "./types";
 
 /** No real lockfile is larger, and memory stays bounded. */
 const MAX_FILE = 64 * 1024 * 1024;
@@ -117,10 +117,11 @@ export function localRepos(dir: string): Found {
 
 // GitHub
 
-class GithubError extends Error {
+export class GithubError extends Error {
   constructor(
     message: string,
     readonly status?: number,
+    readonly detail?: string,
   ) {
     super(message);
   }
@@ -128,6 +129,20 @@ class GithubError extends Error {
 
 /** One GET through `gh api`, which holds the token (GH_TOKEN, or gh's own login). */
 export type GithubGet = (endpoint: string) => Promise<unknown>;
+
+function parseErrorDetail(out: string, err: string): string | undefined {
+  const trimmed = out.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const msg = asString(asObject(JSON.parse(trimmed)).message);
+      if (msg && msg.trim() !== "") return clean(msg, 200);
+    } catch {
+      // fall through to stderr
+    }
+  }
+  const cleaned = clean(err.replace(/^gh:\s*/i, "").replace(/\s*\(HTTP \d{3}\)\s*/gi, " "), 200);
+  return cleaned || undefined;
+}
 
 export function ghApi(env: Record<string, string | undefined>, backoffMs = 1000): GithubGet {
   return async (endpoint) => {
@@ -144,6 +159,8 @@ export function ghApi(env: Record<string, string | undefined>, backoffMs = 1000)
       const [out, err, code] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
       let failure: GithubError;
       if (code === 0) {
+        // HTTP 204 No Content (e.g. vulnerability-alerts enabled) returns an empty body.
+        if (out.trim() === "") return null;
         try {
           return JSON.parse(out) as unknown;
         } catch {
@@ -151,8 +168,9 @@ export function ghApi(env: Record<string, string | undefined>, backoffMs = 1000)
         }
       } else {
         const status = Number(/\(HTTP (\d{3})\)/.exec(err)?.[1]) || undefined;
+        const detail = parseErrorDetail(out, err);
         const rateLimited = status === 403 && /rate limit/i.test(err);
-        failure = new GithubError(status ? `GitHub API: HTTP ${status}${rateLimited ? " (rate limit)" : ""}` : `gh api failed (exit ${code}): no login, or no network`, status);
+        failure = new GithubError(status ? `GitHub API: HTTP ${status}${rateLimited ? " (rate limit)" : ""}` : `gh api failed (exit ${code}): no login, or no network`, status, detail);
         // A rate limit is also a 403: it does not clear in a few seconds, it is reported.
         if (status !== undefined && status !== 429 && status < 500) throw failure;
       }
@@ -162,11 +180,26 @@ export function ghApi(env: Record<string, string | undefined>, backoffMs = 1000)
   };
 }
 
-const PER_PAGE = 100;
-const MAX_GITHUB_PAGES = 100;
+export const PER_PAGE = 100;
+export const MAX_GITHUB_PAGES = 100;
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
-async function listRepos(owner: string, get: GithubGet): Promise<{ name: string; branch: string }[]> {
+export interface ListedGithubRepo {
+  name: string;
+  branch: string;
+  archived: boolean;
+  fork: boolean;
+  visibility: "public" | "private" | "internal";
+  pushedAt: string | null;
+}
+
+export function visibilityOf(repo: Record<string, unknown>): "public" | "private" | "internal" {
+  if (repo.visibility === "internal") return "internal";
+  if (repo.visibility === "private" || repo.private === true) return "private";
+  return "public";
+}
+
+export async function listGithubRepos(owner: string, get: GithubGet): Promise<{ kind: string | undefined; repos: ListedGithubRepo[] }> {
   const kind = asString(asObject(await get(`users/${owner}`)).type);
   // A user's own list with the private ones is another address, only for the holder of the token.
   let list = kind === "Organization" ? `orgs/${owner}/repos?type=all` : `users/${owner}/repos?type=owner`;
@@ -178,7 +211,7 @@ async function listRepos(owner: string, get: GithubGet): Promise<{ name: string;
     });
     if (login?.toLowerCase() === owner.toLowerCase()) list = "user/repos?affiliation=owner";
   }
-  const repos: { name: string; branch: string }[] = [];
+  const repos: ListedGithubRepo[] = [];
   for (let page = 1; ; page++) {
     if (page > MAX_GITHUB_PAGES) throw new Error(`GitHub API: more than ${MAX_GITHUB_PAGES} pages of repositories`);
     const answer = await get(`${list}&per_page=${PER_PAGE}&page=${page}`);
@@ -186,13 +219,27 @@ async function listRepos(owner: string, get: GithubGet): Promise<{ name: string;
     for (const r of answer.map(asObject)) {
       const [holder, name, ...rest] = String(r.full_name).split("/");
       if (holder?.toLowerCase() !== owner.toLowerCase() || !name || rest.length > 0 || !/^[\w.-]+$/.test(name) || /^\.+$/.test(name)) throw new Error("GitHub API: unexpected repository name");
-      // A fork is the work of others: its alerts are theirs to fix. To follow one, clone it and name it with paths.
-      if (r.archived === true || r.fork === true) continue;
-      if (typeof r.default_branch !== "string" || r.default_branch === "") throw new Error("GitHub API: repository without default branch");
-      repos.push({ name, branch: r.default_branch });
+      const archived = r.archived === true;
+      const fork = r.fork === true;
+      const branch = typeof r.default_branch === "string" ? r.default_branch : "";
+      if (!archived && !fork && branch === "") throw new Error("GitHub API: repository without default branch");
+      repos.push({
+        name,
+        branch,
+        archived,
+        fork,
+        visibility: visibilityOf(r),
+        pushedAt: asString(r.pushed_at) ?? null,
+      });
     }
-    if (answer.length < PER_PAGE) return repos;
+    if (answer.length < PER_PAGE) return { kind, repos };
   }
+}
+
+async function listRepos(owner: string, get: GithubGet): Promise<{ name: string; branch: string }[]> {
+  const { repos } = await listGithubRepos(owner, get);
+  // A fork is the work of others: its alerts are theirs to fix. To follow one, clone it and name it with paths.
+  return repos.filter((r) => !r.archived && !r.fork).map((r) => ({ name: r.name, branch: r.branch }));
 }
 
 async function githubRepo(owner: string, name: string, branch: string, get: GithubGet): Promise<Repo> {

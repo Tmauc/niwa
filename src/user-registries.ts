@@ -26,6 +26,13 @@ export const EMPTY_USER_REGISTRIES: UserRegistries = {
 
 const isPublicHost = (url: string, allowed: Set<string>) => allowed.has(hostOf(url) ?? "");
 
+/**
+ * The block mon writes only points a package manager at its gate on this machine, which serves the public registries: it
+ * makes no package private. A block that names any other host is kept, and read like the rest of the file.
+ */
+export const withoutMonGate = (text: string) =>
+  text.replace(/^# mon:begin[^\n]*\n([\s\S]*?)^# mon:end[^\n]*(?:\n|$)/gm, (all, body: string) => (/:\/\/(?!127\.0\.0\.1:\d+\/)/.test(body) ? all : ""));
+
 /** Reads a small regular user config file; undefined when absent, throws on unreadable/oversized. */
 function readConfigFile(path: string): string | undefined {
   let stat;
@@ -39,10 +46,10 @@ function readConfigFile(path: string): string | undefined {
   if (stat.isSymbolicLink()) {
     const target = statSync(path);
     if (!target.isFile() || target.size > MAX_CONFIG_BYTES) throw new Error("unreadable");
-    return readFileSync(path, "utf8");
+    return withoutMonGate(readFileSync(path, "utf8"));
   }
   if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) throw new Error("unreadable");
-  return readFileSync(path, "utf8");
+  return withoutMonGate(readFileSync(path, "utf8"));
 }
 
 /** Line-by-line parser for .npmrc: only `registry=` and `@scope:registry=` lines are inspected. */

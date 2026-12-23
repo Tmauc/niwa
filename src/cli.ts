@@ -10,6 +10,7 @@ const USAGE = `ido: collects facts about the exact package versions locked in re
 
   ido collect [--path <folder>]...    a repository, or a folder holding some
               [--github <owner>]...   the repositories of a GitHub user or organisation, through gh
+              [--settings]            also collect GitHub repository security settings (read-only)
               [--editors]             download public malicious and deprecated VS Code extension lists
               [--config <file>]       config (else ~/.config/ido/config.json)
               [--out <file>]          facts file (else ~/.local/state/ido/facts.json)
@@ -31,6 +32,11 @@ function summary(facts: Facts, path: string): string {
     const ext = facts.editorExtensions;
     lines.push(`editor extensions: ${ext.malicious.length} malicious, ${ext.deprecated.length} deprecated (${ext.complete ? "complete" : "incomplete"})`);
   }
+  if (facts.githubSettings) {
+    const gs = facts.githubSettings;
+    const unreadable = gs.repos.filter((r) => r.unreadable.length > 0).length;
+    lines.push(`github settings (${gs.owner}): ${plural(gs.repos.length, "repo")}${unreadable > 0 ? `, ${unreadable} with unreadable fields` : ""} (${gs.complete ? "complete" : "incomplete"})`);
+  }
   lines.push(`facts: ${path}`);
   if (!facts.complete) lines.push(`INCOMPLETE: ${plural(facts.errors.length, "error")}`, ...facts.errors.slice(0, 20).map((e) => `  ${e.scope}: ${e.message}`));
   if (facts.errors.length > 20) lines.push(`  ... ${facts.errors.length - 20} more in the facts file`);
@@ -44,7 +50,7 @@ export async function main(argv: string[], env: Env, out: (s: string) => void, e
     let args;
     try {
       const text = { type: "string" } as const;
-      args = parseArgs({ args: argv, allowPositionals: true, options: { path: { ...text, multiple: true }, github: { ...text, multiple: true }, editors: { type: "boolean" }, config: text, out: text, help: { type: "boolean", short: "h" } } });
+      args = parseArgs({ args: argv, allowPositionals: true, options: { path: { ...text, multiple: true }, github: { ...text, multiple: true }, settings: { type: "boolean" }, editors: { type: "boolean" }, config: text, out: text, help: { type: "boolean", short: "h" } } });
     } catch (error) {
       throw new UsageError((error as Error).message);
     }
@@ -60,8 +66,9 @@ export async function main(argv: string[], env: Env, out: (s: string) => void, e
     if (command === "collect" && key === undefined) {
       const config = loadConfig(values.config && resolve(from, values.config), env);
       if (values.path || values.github) Object.assign(config, { paths: (values.path ?? []).map((p) => resolve(from, p)), github: (values.github ?? []).map(owner) });
+      if (values.settings && config.github.length === 0) throw new UsageError("--settings requires --github or github in the config");
       if (config.paths.length + config.github.length === 0 && !values.editors) throw new UsageError("no source: pass --path, --github or --editors, or declare paths or github in the config");
-      const facts = await collect(config, env, world, { editors: values.editors });
+      const facts = await collect(config, env, world, { editors: values.editors, settings: values.settings });
       writePrivate(path, `${JSON.stringify(facts, null, 1)}\n`);
       out(summary(facts, path));
       return facts.complete ? 0 : 3;

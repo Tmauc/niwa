@@ -86,6 +86,68 @@ export interface EditorExtensionsFacts {
   deprecated: DeprecatedExtension[];
 }
 
+export interface BranchProtectionFacts {
+  pullRequestRequired: boolean;
+  statusChecks: string[];
+  forcePushAllowed: boolean;
+  deletionAllowed: boolean;
+  adminsBound: boolean;
+}
+
+export interface ActionsSettingsFacts {
+  enabled: boolean;
+  allowed: "all" | "local_only" | "selected";
+  tokenDefault: "read" | "write";
+  canApprovePullRequests: boolean;
+  shaPinningRequired: boolean | null;
+}
+
+export interface DeployKeyFacts {
+  title: string;
+  readOnly: boolean;
+  createdAt: string | null;
+}
+
+export interface WebhookFacts {
+  host: string;
+  insecureSsl: boolean;
+  active: boolean;
+}
+
+export interface CollaboratorFacts {
+  login: string;
+  role: string;
+  outside: boolean;
+}
+
+export interface GithubRepoSettingsFacts {
+  identity: string;
+  visibility: "public" | "private" | "internal";
+  archived: boolean;
+  fork: boolean;
+  pushedAt: string | null;
+  defaultBranch: string;
+  unreadable: string[];
+  /** Fields the plan of the owner does not offer on this repository: nothing to read, nothing to turn on. */
+  notOffered: string[];
+  protection: BranchProtectionFacts | null;
+  actions: ActionsSettingsFacts | null;
+  secretScanning: boolean | null;
+  pushProtection: boolean | null;
+  dependabotAlerts: boolean | null;
+  privateVulnerabilityReporting: boolean | null;
+  deployKeys: DeployKeyFacts[] | null;
+  webhooks: WebhookFacts[] | null;
+  collaborators: CollaboratorFacts[] | null;
+}
+
+export interface GithubSettingsFacts {
+  checkedAt: string;
+  owner: string;
+  complete: boolean;
+  repos: GithubRepoSettingsFacts[];
+}
+
 export interface Facts {
   schema: 1;
   tool: { name: "ido"; version: string };
@@ -95,6 +157,7 @@ export interface Facts {
   repos: RepoFacts[];
   packages: Record<string, PackageFacts>;
   editorExtensions?: EditorExtensionsFacts;
+  githubSettings?: GithubSettingsFacts;
 }
 
 export type Json = Record<string, unknown>;

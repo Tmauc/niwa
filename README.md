@@ -25,6 +25,7 @@ Four small tools, each useful alone. No runtime dependency, no account, no servi
 bun install --frozen-lockfile                   # only the type checker and types
 ./ido collect --path ~/dev/app --path ~/dev/org # repositories, or folders holding some (6 levels deep)
 ./ido collect --github acme                     # repositories of a user or organisation, without a clone
+./ido collect --github acme --settings          # also read GitHub repository security settings (read-only GET)
 ./ido collect --editors                         # also download public malicious and deprecated VS Code extension lists
 ./ido show 'npm|lodash|4.17.21'                 # what the last collection says of one package
 ```
@@ -54,7 +55,7 @@ Optional: `~/.config/ido/config.json` (`$XDG_CONFIG_HOME`), or `--config <file>`
 }
 ```
 
-`--path` and `--github` replace the sources of the config. `private` always applies: names, any case, `*` for any text. `--editors` works alone or combined with `--path` / `--github`, and adds `editorExtensions` to the facts (without the flag, no request is sent and the field is omitted).
+`--path` and `--github` replace the sources of the config. `private` always applies: names, any case, `*` for any text. `--editors` works alone or combined with `--path` / `--github`, and adds `editorExtensions` to the facts (without the flag, no request is sent and the field is omitted). `--settings` requires `--github` (CLI or config), sends read-only `GET` requests only, and adds `githubSettings` to the facts (without the flag, no request is sent and the field is omitted).
 
 ### Files
 
@@ -108,6 +109,16 @@ With `--editors`, ido downloads the whole public VS Code control list (`main.vsc
 and OSV's `VSCode` export (`osv-vulnerabilities.storage.googleapis.com/VSCode/all.zip`). It never reads installed
 extensions and never sends an extension name. Both lists are cached for 24 hours; the ZIP is read strictly from its
 central directory (stored and deflate entries only, bounded sizes and CRC-32 checks).
+
+With `--github <owner> --settings`, ido sends read-only `GET` requests through `gh api` for branch protection and
+rulesets, Actions permissions, security & analysis flags, Dependabot alerts, private vulnerability reporting (public
+repos only), deploy keys, webhooks, and collaborators (archived repositories and forks keep their metadata only and
+are not queried further). Deploy key material, webhook paths/queries/userinfo/secrets, and collaborator email addresses
+are **never** stored. A field the token may not read (`403` or `404` meaning "no right") goes in `unreadable` and sets
+`githubSettings.complete` to `false` (exit 3), never assumed clean: classic branch protection `404` is treated as
+unprotected only when GitHub answers `"Branch not protected"`, and `vulnerability-alerts` `404` is treated as disabled
+only when GitHub answers `"Vulnerability alerts are disabled."`. Fine-grained PAT permissions for a complete reading:
+**Metadata** (read), **Administration** (read), and **Webhooks** (read).
 
 A name **never** leaves, at any version, when at least one lockfile takes it from a registry that is not the public
 one, when `private` matches it, or, for Go, when `GOPRIVATE`, `GONOPROXY` or `GONOSUMDB` does. pnpm and Yarn 2+ do not write the registry in the lockfile, so
