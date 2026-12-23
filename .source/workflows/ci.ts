@@ -114,6 +114,7 @@ export default defineWorkflow('ci', {
       '.source/**',
       'AGENTS.md',
       'README.md',
+      'LICENSE',
     ],
     steps: [
       {
@@ -371,10 +372,13 @@ export default defineWorkflow('ci', {
       'bunfig.toml',
       '.bun-version',
       '.gitleaks.toml',
+      '.gitattributes',
+      '.gitignore',
       '.github/**',
       '.source/**',
       'AGENTS.md',
       'README.md',
+      'LICENSE',
     ],
     egress: BUN_EGRESS,
     steps: [
