@@ -38,6 +38,52 @@ const isFile = (file: string) => {
   }
 };
 
+/** By its header, after the blank lines that ssh accepts. */
+const PRIVATE = /^\s*-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+
+/** No passphrase: whoever reads the file, any program of the user included, can use the key. A security key (sk-) needs the device. */
+function usableAlone(key: string): boolean {
+  if (/^-----BEGIN ENCRYPTED |^Proc-Type: .*ENCRYPTED/m.test(key)) return false;
+  if (!/^-----BEGIN OPENSSH /m.test(key)) return true;
+  const body = /KEY-----\s([\s\S]*?)-----END/.exec(key)?.[1] ?? "";
+  // Magic, cipher and kdf after their length, no kdf option, one key, the length of its public part, then its type.
+  const head = Buffer.from(body, "base64").toString("latin1");
+  return head.startsWith("openssh-key-v1\0\0\0\0\x04none") && !head.startsWith("sk-", 47);
+}
+
+/** Keys ssh offers when the config names none. */
+const DEFAULT_KEYS = ["id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk"].map((k) => `~/.ssh/${k}`);
+
+/** The arguments of a line of ssh_config: quoted or not, up to a comment. */
+const words = (text: string) => [...text.replace(/(^|\s)#.*$/, "").matchAll(/"([^"]*)"|\S+/g)].map((m) => m[1] ?? m[0]);
+/** A pattern of a Host line: * and ? only. */
+const pattern = (p: string) => new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, ".*").replaceAll("?", ".")}$`);
+
+/** Hosts that ~/.ssh/config opens as root, with the keys offered. Match and Include are not followed. */
+function rootHosts(config: string): { host: string; keys: string[] }[] {
+  const blocks: { hosts: string[]; user?: string; keys: string[] }[] = [{ hosts: ["*"], keys: [] }];
+  for (const line of config.split(/\r?\n/)) {
+    const m = /^\s*([a-z]\w*)(?:\s*=\s*|\s+)(.+)$/i.exec(line);
+    const [value, ...more] = words(m?.[2] ?? "");
+    if (!m || value === undefined) continue;
+    const keyword = m[1]!.toLowerCase();
+    const block = blocks.at(-1)!;
+    if (keyword === "host") blocks.push({ hosts: [value, ...more], keys: [] });
+    else if (keyword === "match") blocks.push({ hosts: [], keys: [] });
+    else if (keyword === "user") block.user ??= value;
+    else if (keyword === "identityfile") block.keys.push(value.replace(/^%d(?=\/)/, "~"));
+  }
+  const applies = (hosts: string[], host: string) => !hosts.some((p) => p.startsWith("!") && pattern(p.slice(1)).test(host)) && hosts.some((p) => pattern(p).test(host));
+  const names = new Set(blocks.flatMap((b) => b.hosts).filter((p) => !/[*?!]/.test(p)));
+  return [...names].flatMap((host) => {
+    // As ssh: the first User met wins, and the keys add up.
+    const applied = blocks.filter((b) => applies(b.hosts, host));
+    if (applied.find((b) => b.user !== undefined)?.user !== "root") return [];
+    const keys = applied.flatMap((b) => b.keys);
+    return [{ host, keys: keys.length > 0 ? keys : DEFAULT_KEYS }];
+  });
+}
+
 function machine(home: string, params: Params): Finding[] | { skip: string } {
   if (process.platform === "win32") return { skip: "POSIX permissions: not applicable on Windows (and repositories are checked separately)" };
   const out: Finding[] = [];
@@ -49,9 +95,19 @@ function machine(home: string, params: Params): Finding[] | { skip: string } {
     for (const { name } of entries) {
       const file = join(ssh, name);
       // A private key by its header, never its content; read() passes over links that lead nowhere, FIFOs and devices.
-      if (!/^-----BEGIN [A-Z ]*PRIVATE KEY-----/.test((read(file) ?? "").slice(0, 100))) continue;
+      if (!PRIVATE.test(read(file) ?? "")) continue;
       const keyMode = loose(file);
       if (keyMode) out.push(finding("SSH-PERMS", "high", `private key ~/.ssh/${name} has mode ${keyMode}: readable by other accounts (and refused by ssh). chmod 600 ~/.ssh/${name}`, `.ssh/${name}`));
+    }
+    for (const { host, keys } of rootHosts(read(join(ssh, "config")) ?? "")) {
+      const open = [...new Set(keys)].filter((k) => {
+        const key = read(k.startsWith("~/") ? join(home, k.slice(2)) : k) ?? "";
+        return PRIVATE.test(key) && usableAlone(key);
+      });
+      if (open.length === 0) continue;
+      out.push(finding("SSH-ROOT-KEY", "high",
+        `ssh ${host} logs in as root with a key that has no passphrase (${open.join(", ")}): any program running as this user, an agent included, controls that machine. Protect the key (ssh-keygen -p -f <key>, with ssh-agent), or log in as a user with few rights, or restrict the key on ${host} (from=, command=, restrict in authorized_keys).`,
+        ".ssh/config", host));
     }
   }
   for (const relPath of params.credentialFiles) {
