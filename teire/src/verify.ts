@@ -110,11 +110,12 @@ function parseResults(raw: string): ScanResult[] {
   return parsed;
 }
 
-/** No imports from Niwa internals: consume its public JSON and retain coverage checks. */
+/** What niwa runs with: its folder, and the settings Bun finds above it when it shares a repository. */
 const NIWA_ROOT_FILES = ["tsconfig.json", "jsconfig.json", "package.json", "bun.lock", "bunfig.toml", ".bun-version"];
 const niwaStatusPaths = (niwaDir: string, niwaRepoRoot: string): string[] =>
   niwaDir === niwaRepoRoot ? [niwaDir] : [niwaDir, ...NIWA_ROOT_FILES.map(f => join(niwaRepoRoot, f))];
 
+/** No imports from Niwa internals: consume its public JSON and retain coverage checks. */
 export async function verify(options: Options, environment: Env = process.env): Promise<Receipt> {
   const o = { ...options, worktree: realpathSync(options.worktree) };
   if (inside(o.worktree, realpathSync(o.keysFile))) throw new Error("--keys must be outside the candidate worktree");
