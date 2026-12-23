@@ -147,6 +147,23 @@ describe("Seatbelt SBPL generation (pure)", () => {
     expect(rules).not.toContain("/System/Volumes/Data");
   });
 
+  test("never grants file-read-data on home when home or project uses macOS alias, double slash, dotdot, trailing slash, or case variant", () => {
+    const cases: [string, string, string][] = [
+      ["/Users/alice/", "/Users/alice/work/app", "/Users/alice"],
+      ["/var/folders/ab/home", "/private/var/folders/ab/home/work/app", "/private/var/folders/ab/home"],
+      ["/tmp/home", "/private/tmp/home/work/app", "/private/tmp/home"],
+      ["/Users//alice", "/Users/alice/work/app", "/Users/alice"],
+      ["/Users/Alice", "/Users/alice/work/app", "/Users/alice"],
+      ["/Users/alice", "/Users/alice/work/../app", "/Users/alice/work/.."],
+    ];
+    for (const [home, project, leaked] of cases) {
+      const { profile, params } = buildSeatbeltProfile(baseSpec({ home, project, readWrite: [{ path: project, isFile: false }], locked: [] }));
+      const key = params.find(([, v]) => v === leaked)?.[0];
+      if (!key) continue;
+      expect(profile, `home=${home} project=${project} granted file-read-data on ${leaked}`).not.toContain(`(allow file-read-data (literal (param "${key}")))`);
+    }
+  });
+
   test("re-locks TOOLS after readWrite and re-denies ~/.config/git/credentials for read and write", () => {
     const spec = baseSpec({
       project: "/Users/alice/.local",

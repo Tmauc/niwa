@@ -96,9 +96,23 @@ export function openLog(dir = stateDir(), { maxBytes = 5 * 1024 * 1024, keep = 1
   // An SQLite write transaction is only used as a lock: the OS frees it if the process dies.
   const lock = new Database(join(dir, "decisions.lock"), { create: true });
   chmodSync(join(dir, "decisions.lock"), 0o600);
-  lock.run(`PRAGMA busy_timeout = ${Math.trunc(busyMs)}`);
+  // Short random waits: SQLite's own grow to 100 ms, and on Windows a third of 50 hooks at once never got their turn.
+  lock.run("PRAGMA busy_timeout = 0");
+  const take = () => {
+    const deadline = performance.now() + busyMs;
+    for (;;) {
+      try {
+        return lock.run("BEGIN IMMEDIATE");
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        const remaining = deadline - performance.now();
+        if ((code !== "SQLITE_BUSY" && code !== "SQLITE_BUSY_RECOVERY") || !(remaining > 0)) throw error;
+        Bun.sleepSync(Math.min(Math.round(2 + Math.random() * 13), Math.ceil(remaining)));
+      }
+    }
+  };
   return (decision) => {
-    lock.run("BEGIN IMMEDIATE");
+    take();
     try {
       const newest = files(dir).at(-1);
       const line = newest && lastLine(join(dir, newest));

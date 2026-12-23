@@ -1,7 +1,7 @@
 // The gate: a name in, the versions the policy allows out. Nothing is served that was not judged.
 import { readFileSync } from "node:fs";
 import type { Decision, Entry } from "../log";
-import { type EcosystemName, type Policy, normalizeName, privateRule } from "../policy";
+import { type EcosystemName, type Policy, normalizeName, privateRule, releaseAgeDays } from "../policy";
 import { NotFound, type Upstream, UpstreamError, type Upstreams, fetchFrom, readText } from "./net";
 import { NPM_NAME } from "./npm";
 import type { Malware } from "./osv";
@@ -73,7 +73,7 @@ export function openGate({ policy: readPolicy, policyFile, osv, log, upstreams, 
 
   function upstreamFor(ecosystem: EcosystemName, name: string, policy: Policy): { upstream: Upstream; isPrivate: boolean; minAgeDays: number } {
     const rule = privateRule(policy, ecosystem, name);
-    if (!rule) return { upstream: upstreams[ecosystem], isPrivate: false, minAgeDays: policy.minReleaseAgeDays };
+    if (!rule) return { upstream: upstreams[ecosystem], isPrivate: false, minAgeDays: releaseAgeDays(policy, ecosystem, name) };
     if (!rule.upstream) throw new Refusal(ecosystem, name, "", "private-name", `${rule.name} is private and has no upstream: not asked to the public registry`, policyFile);
     let authorization: string | undefined;
     if (rule.authorizationFile) {

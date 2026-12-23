@@ -118,6 +118,9 @@ pnpm, bun and uv show a refusal as a bare `403`, and a hidden version as "no mat
 ```json
 {
   "minReleaseAgeDays": 7,
+  "minReleaseAgeDaysFor": {
+    "npm": { "@openai/codex": 1, "@anthropic-ai/claude-code*": 1 }
+  },
   "port": 4874,
   "osvMaxStaleHours": 24,
   "blockNewInstallScripts": true,
@@ -132,6 +135,7 @@ pnpm, bun and uv show a refusal as a bare `403`, and a hidden version as "no mat
 ```
 
 - Ecosystems: `npm`, `PyPI`, `crates.io`. An **exception** is one exact version, with a reason and a last day; every use is logged. It lifts the age, date and withdrawal rules. It does not lift a malware verdict or OSV's silence unless it says `"malware": true`, and does not lift a new install script (or malformed `scripts`/`gypfile`) refusal unless it says `"installScript": true`.
+- **`minReleaseAgeDaysFor`**: another delay, in days (1 at least), for the packages you list: useful for coding agents, which ship several times a week. An exact name, or `@scope/prefix*` (only behind a scope: anyone may publish a name that starts like an unscoped one). Nothing else changes for them: malware, withdrawn versions and new install scripts are still refused. `mon doctor` shows the list.
 - `blockNewInstallScripts` (default `true`): refuses npm versions younger than 180 days that gain `preinstall`, `install`, `postinstall`, or `gypfile: true` after at least 3 earlier semver versions published before them had none (same definition as `ido` Amendment 4 and `niwa` K013). Malformed `scripts`/`gypfile` fields on a recent version fail closed as `unknown-scripts`. Set `"blockNewInstallScripts": false` to turn it off. Fresh third-party dependency checks (`DEP-FRESH-DEPENDENCY`) are intentionally left to `ido` + `niwa` K013 rather than fetched inside the gate, because judging them during metadata filtering would require unrequested upstream packument fetches (up to 21 extra packuments for a single package in our 350-package measurement).
 - **Private** names are never asked to the public registry nor told to OSV (dependency confusion). Without `upstream` they are refused. With one, only the age rule applies (`minReleaseAgeDays: 0` in the entry turns it off). The whole `Authorization` header value comes from `authorizationFile` and goes to that origin only. Credentials sent by a client are dropped.
 - A private upstream must serve its files from its own origin, and PyPI ones must speak the JSON index (PEP 691). Not supported for crates.io.

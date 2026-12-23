@@ -202,7 +202,7 @@ export async function evaluateHookInput(opts: RunHookOptions, snapshot?: ReturnT
     const result: HookDecision = { decision: enforce ? "deny" : "allow", reason: reason.slice(0, 1200), verdict };
     try {
       const { openLog } = await import("../log");
-      openLog(lDir, { busyMs: 1000 })({ action, ecosystem: "agent", name: target, versions: [], rule, detail });
+      openLog(lDir, { busyMs: 2000 })({ action, ecosystem: "agent", name: target, versions: [], rule, detail });
       result.logged = action;
     } catch {
       console.error("mon: could not append the guard decision log");

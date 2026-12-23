@@ -1,6 +1,6 @@
 // macOS Seatbelt (sandbox-exec) profile builder: pure SBPL generation with all dynamic paths passed as -D parameters.
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { AGENTS, type Env, type Plan, SandboxError, TOOLS, gitPaths, lockedOf, symlinkChain } from "./sandbox";
 
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -278,7 +278,11 @@ export function buildSeatbeltProfile(spec: SeatbeltSpec): SeatbeltResult {
     "",
     // Bun starts with an empty process.env, and refuses to run a file, when it cannot list all of them but one: that one is the home.
     ";; Parents of the project: the names they hold, never a content. The home folder itself stays unlisted.",
-    ...ancestorDirs([project]).filter((p) => p !== home).map((p) => `(allow file-read-data ${expr(p, true)})`),
+    ...(() => {
+      const canonical = (p: string) => normalizeMacAlias(posix.normalize(assertParamPath(p))).toLowerCase();
+      const homeKey = canonical(home);
+      return ancestorDirs([project]).filter((p) => canonical(p) !== homeKey).map((p) => `(allow file-read-data ${expr(p, true)})`);
+    })(),
   );
 
   if (spec.network) {

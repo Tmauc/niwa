@@ -74,6 +74,8 @@ export interface PrivateRule {
 
 export interface Policy {
   minReleaseAgeDays: number;
+  /** Another age for some public packages, by ecosystem then name (exact, or @scope/prefix*). Every other rule still applies. */
+  minReleaseAgeDaysFor: Partial<Record<EcosystemName, Record<string, number>>>;
   port: number;
   /** How long a malware verdict may still be used once OSV no longer answers. */
   osvMaxStaleHours: number;
@@ -88,6 +90,7 @@ export class PolicyError extends Error {}
 
 export const DEFAULT_POLICY: Policy = {
   minReleaseAgeDays: 7,
+  minReleaseAgeDaysFor: {},
   port: 4874,
   osvMaxStaleHours: 24,
   blockNewInstallScripts: true,
@@ -149,6 +152,21 @@ export function parsePolicy(raw: unknown): Policy {
     guard: { ...DEFAULT_GUARD_POLICY, rules: { ...DEFAULT_GUARD_POLICY.rules }, protectedBranches: [...DEFAULT_GUARD_POLICY.protectedBranches], allow: [] },
   };
   if (top.minReleaseAgeDays !== undefined) policy.minReleaseAgeDays = integer(top.minReleaseAgeDays, "policy.minReleaseAgeDays", 1, 3650);
+  if (top.minReleaseAgeDaysFor !== undefined) {
+    const where = "policy.minReleaseAgeDaysFor";
+    const lists = object(top.minReleaseAgeDaysFor, where, [...ECOSYSTEMS]);
+    policy.minReleaseAgeDaysFor = Object.fromEntries(
+      Object.entries(lists).map(([eco, list]) => {
+        if (!isObject(list)) return fail(`${where}.${eco}`, 'object expected, such as {"@openai/codex": 1}');
+        for (const [name, days] of Object.entries(list)) {
+          // Without a scope, anyone may publish a new name that starts the same.
+          if (!/^(?:[^*\s]+|@[^*\s/]+\/[^*\s/]*\*)$/.test(name)) fail(`${where}.${eco}`, `${JSON.stringify(name)}: exact name, or @scope/prefix* expected`);
+          integer(days, `${where}.${eco}[${JSON.stringify(name)}]`, 1, 3650);
+        }
+        return [eco, list];
+      }),
+    );
+  }
   if (top.port !== undefined) policy.port = integer(top.port, "policy.port", 1024, 65535);
   if (top.osvMaxStaleHours !== undefined) policy.osvMaxStaleHours = integer(top.osvMaxStaleHours, "policy.osvMaxStaleHours", 1, 168);
   if (top.blockNewInstallScripts !== undefined) {
@@ -282,6 +300,15 @@ export function privateRule(policy: Policy, ecosystem: EcosystemName, name: stri
     if (!r.name.endsWith("*")) return normalizeName(ecosystem, r.name) === wanted;
     return wanted.startsWith(normalizeName(ecosystem, r.name.slice(0, -1)));
   });
+}
+
+/** Days a version of this public package must have been out: its own line in the policy (exact name, then longest prefix), else the general one. */
+export function releaseAgeDays(policy: Policy, ecosystem: EcosystemName, name: string): number {
+  const wanted = normalizeName(ecosystem, name);
+  const lines = Object.entries(policy.minReleaseAgeDaysFor[ecosystem] ?? {}).map(([n, days]) => ({ name: normalizeName(ecosystem, n), days }));
+  const exact = lines.find((l) => l.name === wanted);
+  const prefix = lines.filter((l) => l.name.endsWith("*") && wanted.startsWith(l.name.slice(0, -1))).sort((a, b) => b.name.length - a.name.length)[0];
+  return (exact ?? prefix)?.days ?? policy.minReleaseAgeDays;
 }
 
 export function activeException(policy: Policy, ecosystem: EcosystemName, name: string, version: string, day = today()): Exception | undefined {

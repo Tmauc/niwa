@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { origin } from "./env";
 import { PROBE } from "./gate/server";
 import { probeAgentHooks } from "./guard/install";
-import { stateDir } from "./policy";
+import { loadPolicy, stateDir } from "./policy";
 
 const PROBES: Record<string, (name: string) => string[]> = {
   npm: (p) => ["view", p, "version", "--fetch-retries=0"],
@@ -147,6 +147,9 @@ export async function doctor(port: number, repo: string): Promise<number> {
     return 1;
   }
   console.log(`✓ gate on ${gate}`);
+  const policy = loadPolicy();
+  const own = Object.values(policy.minReleaseAgeDaysFor).flatMap((list) => Object.entries(list).map(([name, days]) => `${name} ${days} d`));
+  console.log(`- versions wait ${policy.minReleaseAgeDays} d${own.length > 0 ? `, except: ${own.join(", ")}` : ""}`);
   const tools = Object.keys(PROBES).flatMap((tool) => {
     const path = Bun.which(tool) ?? (tool === "pip" ? Bun.which("pip3") : null);
     return path ? [{ tool, path }] : [];
