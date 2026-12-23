@@ -199,7 +199,8 @@ describe("niwa never runs code of the repository it checks", () => {
       const list = run([LAUNCHER, "list"], dir);
       expect(list).toMatchObject({ code: 0, pwned: false });
       expect(list.out).toContain("K011");
-      const check = run([LAUNCHER, "check", "--json"], dir);
+      // Those that read the repository. The machine ones start PowerShell, a minute long with this empty profile on GitHub's Windows.
+      const check = run([LAUNCHER, "check", "K001", "K002", "K003", "K004", "K011", "K012", "--json"], dir);
       expect(check.pwned).toBe(false);
       // K001 ran on the folder niwa was called from, though Bun started in niwa's own folder.
       expect(results(check.out).find((r) => r.kata === "K001")).toMatchObject({ status: "ok", target: realpathSync(dir) });
