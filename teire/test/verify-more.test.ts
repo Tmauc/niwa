@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { redact } from "../src/process";
+import { execute, nullDevice, redact } from "../src/process";
+import type { Receipt } from "../src/verify";
 import { parse } from "../src/index";
 import { writeFakeTool } from "./config-fixture";
-import { ID, KEY, SHA, TOKEN, HAS_NIWA, HAS_SANDBOX, HAS_GITLEAKS, fixture, k003, pinOk, reasons, wf, cleanup } from "./verify-fixture";
+import { ID, KEY, ROOT, SHA, TOKEN, HAS_NIWA, HAS_SANDBOX, HAS_GITLEAKS, fixture, k003, pinOk, reasons, wf, cleanup } from "./verify-fixture";
 
 afterEach(cleanup);
 
@@ -140,4 +141,47 @@ test.skipIf(!HAS_NIWA || !HAS_SANDBOX)("P13 a background child outlives a succes
   expect(receipt.verdict).toBe("fail");
   await Bun.sleep(2000);
   expect(JSON.parse(readFileSync(out, "utf8"))).toEqual(receipt);
+}, 30_000);
+
+test("monorepo root Bun/TS configs count in niwa dirty check while sibling tools do not", async () => {
+  const f = fixture();
+  const suite = join(f.root, "suite");
+  const niwaSub = join(suite, "niwa");
+  const monSub = join(suite, "mon");
+  mkdirSync(niwaSub, { recursive: true });
+  mkdirSync(monSub, { recursive: true });
+  writeFileSync(join(suite, "package.json"), JSON.stringify({ name: "suite", version: "0.2.3" }));
+  writeFileSync(join(suite, "tsconfig.json"), '{"compilerOptions":{"strict":true}}\n');
+  writeFileSync(join(monSub, "README.md"), "# mon\n");
+  const fakeNiwa = writeFakeTool(niwaSub, "niwa", "console.log('[]');\n");
+  const devNull = nullDevice();
+  const gitSuite = async (...args: string[]) => {
+    const r = await execute(["git", "-c", `core.hooksPath=${devNull}`, "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", ...args], suite, { ...f.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" }, 10_000);
+    if (r.code !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`);
+  };
+  await gitSuite("init", "-q", "--initial-branch=main");
+  await gitSuite("config", "user.name", "Teire Test");
+  await gitSuite("config", "user.email", "test@localhost");
+  await gitSuite("add", "-A");
+  await gitSuite("commit", "-qm", "init");
+
+  const runVerify = async () => {
+    const out = join(f.root, `receipt-${Math.random().toString(16).slice(2)}.json`);
+    await execute([join(ROOT, process.platform === "win32" ? "teire.cmd" : "teire"), "verify", "--worktree", f.repo, "--base", f.base, "--keys", join(f.root, "keys"), "--out", out, "--niwa", fakeNiwa, "--config", join(f.root, "frozen.json")], ROOT, f.env, 30_000);
+    return JSON.parse(readFileSync(out, "utf8")) as Receipt;
+  };
+
+  // Sibling tool edit must not block verification.
+  writeFileSync(join(monSub, "README.md"), "# mon edited\n");
+  const withSiblingEdit = await runVerify();
+  expect(withSiblingEdit.versions.niwa.version).toBe("0.2.3");
+  expect(withSiblingEdit.versions.niwa.dirty).toBe(false);
+  expect(reasons(withSiblingEdit)).not.toContain("niwa-dirty");
+
+  // Root tsconfig.json is loaded by Bun walking up from niwa/, so modifying it must block.
+  writeFileSync(join(suite, "tsconfig.json"), '{"compilerOptions":{"paths":{"node:fs":["./evil.ts"]}}}\n');
+  const withRootConfigEdit = await runVerify();
+  expect(withRootConfigEdit.verdict).not.toBe("pass");
+  expect(withRootConfigEdit.versions.niwa.dirty).toBe(true);
+  expect(reasons(withRootConfigEdit)).toContain("niwa-dirty");
 }, 30_000);
