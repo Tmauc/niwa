@@ -2,15 +2,23 @@
 
 ## Project Overview
 
-**niwa** is a zero-runtime-dependency Bun/TypeScript CLI that audits a development machine, coding agent settings (Claude Code, Codex, Antigravity), and git repositories against a catalog of security practices (`kata/`). It is read-only on inspected targets, except `niwa apply <kata> --write`, asked for explicitly (all writes go through `src/edit.ts`), and never trusts files in target repositories.
+Four zero-runtime-dependency Bun/TypeScript CLIs, one folder each (`src/`, `test/`, launchers, README), that work together:
+
+- **`niwa/`** audits a development machine, coding agent settings and git repositories against a catalog of practices (`niwa/kata/`). Offline. Read-only on inspected targets, except `niwa apply <kata> --write`, asked for explicitly (all writes go through `niwa/src/edit.ts`).
+- **`ido/`** collects facts over the network for niwa, and never judges.
+- **`mon/`** refuses packages and agent commands before they run (local relay, hooks, sandbox).
+- **`teire/`** fixes what can be proven, proposes draft pull requests, writes the daily report.
+
+They stay separate programs: niwa never opens a connection, and no tool imports the code of another (tests may). What ido writes and niwa reads is `ido/src/types.ts`; a change there comes with both sides and `test/together.test.ts` in the same pull request. No tool trusts the files of a target repository.
 
 ## Local Development & Verification
 
 - Install dependencies with frozen lockfile: `bun install --frozen-lockfile` (never use `npm` or `yarn`; `bunfig.toml` enforces `minimumReleaseAge = 604800` and `ignoreScripts = true`).
-- Run the full local verification suite before committing: `bun run check` (`bun x tsc --noEmit && bun test`).
-- **Always invoke the CLI through the `./niwa` launcher** (or `niwa.cmd` / `niwa.ps1` on Windows), never `bun src/index.ts` from another repository — the launcher isolates Bun's config (`bunfig.toml`, `tsconfig.json`, `--no-env-file`).
-- Keep `.bun-version` aligned with `package.json` (`packageManager`, `engines.bun`, `devEngines.packageManager.version`).
-- `niwa` dogfoods itself (`test/k001.test.ts` checks the repo against `K001`): never break `K001`, `K002`, `K003`, or `K012` compliance on this repository.
+- Run the full local verification suite before committing: `bun run check` (types, then every test). One tool: `bun test --timeout 60000 mon/`.
+- The tests of `teire` run the real `niwa` and refuse one with uncommitted changes: commit `niwa/` first.
+- **Always invoke a CLI through its launcher** (`./niwa/niwa`, `.cmd` / `.ps1` on Windows), never `bun src/index.ts` from another repository — the launcher isolates Bun's config (`bunfig.toml`, `tsconfig.json`, `--no-env-file`).
+- Keep `.bun-version` aligned with `package.json`, and each `<tool>/bunfig.toml` equal to the one of the root (`test/together.test.ts` checks both).
+- `niwa` dogfoods itself (`niwa/test/k001.test.ts` checks the repo against `K001`): never break `K001`, `K002`, `K003`, or `K012` compliance on this repository.
 
 ## TanStack Source (Forge & CI)
 

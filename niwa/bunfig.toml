@@ -1,0 +1,5 @@
+[install]
+# 7 days, in seconds: a version younger than that is not installed (K001).
+minimumReleaseAge = 604800
+# No dependency install script runs, not even Bun's default allowlist (K001, BUN-BUILDS).
+ignoreScripts = true

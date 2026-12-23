@@ -1,7 +1,10 @@
 node_modules/
 dist/
 .DS_Store
+*.log
 
 # Workshop notes (agent briefs and reports): personal, kept out of the repository
 docs/lots/
 docs/challenge/
+teire/challenge/
+teire/context/

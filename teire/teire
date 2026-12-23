@@ -1,0 +1,7 @@
+#!/bin/sh
+# Start Bun from the verifier, never from the repository under inspection.
+dir=$(dirname -- "$(realpath -- "$0")") || exit 2
+TEIRE_CWD=$(pwd) || exit 2
+export TEIRE_CWD
+cd -- "$dir" || exit 2
+exec bun --config="$dir/bunfig.toml" --no-env-file "$dir/src/index.ts" "$@"

@@ -23,7 +23,7 @@ describe.skipIf(WINDOWS)("K002 machine scope", () => {
     expect(JSON.stringify(findings)).not.toContain("AAAA");
   });
 
-  test("SSH-ROOT-KEY: a key without passphrase that opens another machine as root", () => {
+  test.skipIf(!Bun.which("ssh-keygen"))("SSH-ROOT-KEY: a key without passphrase that opens another machine as root", () => {
     const made = tempDir();
     const key = (name: string, passphrase: string, type = "ed25519") => {
       const { exitCode } = Bun.spawnSync(["ssh-keygen", "-q", "-t", type, "-N", passphrase, "-f", join(made, name), ...(type === "rsa" ? ["-m", "PEM"] : [])]);

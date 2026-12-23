@@ -1,0 +1,9 @@
+#!/bin/sh
+# mon launcher. Bun loads the bunfig.toml (preload scripts), tsconfig.json or jsconfig.json (module
+# paths) and .env of the folder it starts in; mon is called from repositories it does not trust, so
+# Bun starts in mon's own folder, with mon's bunfig and no .env. The calling folder goes in MON_CWD.
+dir=$(dirname -- "$(realpath -- "$0")") || exit 2
+MON_CWD=$(pwd) || exit 2
+export MON_CWD
+cd -- "$dir" || exit 2
+exec bun --config="$dir/bunfig.toml" --no-env-file "$dir/src/index.ts" "$@"

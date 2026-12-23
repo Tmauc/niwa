@@ -10,6 +10,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "test", "kata"],
+  "include": ["niwa", "ido", "mon", "teire", "test"],
   "exclude": ["node_modules", "dist", ".source"]
 }

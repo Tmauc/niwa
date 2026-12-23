@@ -97,11 +97,11 @@ export default defineWorkflow('ci', {
 })
   .job('hygiene', {
     inputs: [
-      'src/**',
-      'kata/**',
-      'niwa',
-      'niwa.cmd',
-      'niwa.ps1',
+      'niwa/**',
+      'ido/**',
+      'mon/**',
+      'teire/**',
+      'test/**',
       'package.json',
       'tsconfig.json',
       'bun.lock',
@@ -114,11 +114,12 @@ export default defineWorkflow('ci', {
       '.source/**',
       'AGENTS.md',
       'README.md',
+      'LICENSE',
     ],
     steps: [
       {
         name: 'Check POSIX launcher syntax and permissions',
-        run: 'test -x ./niwa && sh -n ./niwa',
+        run: 'for t in niwa ido mon teire; do test -x ./$t/$t && sh -n ./$t/$t || exit 1; done',
       },
       {
         name: 'Verify supply-chain pins, catalog integrity, and repo hygiene',
@@ -127,12 +128,13 @@ export default defineWorkflow('ci', {
           const errors: string[] = []
 
           // 1. Launcher must stay LF-only (CRLF breaks #!/bin/sh on Linux).
-          const launcher = readFileSync(join(root, 'niwa'), 'utf8')
-          if (launcher.includes('\r')) errors.push('niwa launcher contains CRLF line endings')
-          try {
-            accessSync(join(root, 'niwa'), constants.X_OK)
-          } catch {
-            errors.push('niwa launcher is not executable (+x)')
+          for (const tool of ['niwa', 'ido', 'mon', 'teire']) {
+            if (readFileSync(join(root, tool, tool), 'utf8').includes('\r')) errors.push(`${tool} launcher contains CRLF line endings`)
+            try {
+              accessSync(join(root, tool, tool), constants.X_OK)
+            } catch {
+              errors.push(`${tool} launcher is not executable (+x)`)
+            }
           }
 
           // 2. Bun version alignment across .bun-version and package.json.
@@ -197,7 +199,7 @@ export default defineWorkflow('ci', {
           }
 
           // 6. Kata catalog structural integrity.
-          const kataDir = join(root, 'kata')
+          const kataDir = join(root, 'niwa', 'kata')
           const kataDirs = readdirSync(kataDir, { withFileTypes: true })
             .filter((d) => d.isDirectory())
             .map((d) => d.name)
@@ -207,13 +209,13 @@ export default defineWorkflow('ci', {
             const full = join(kataDir, dir)
             const metaPath = join(full, 'kata.json')
             if (!existsSync(metaPath)) {
-              errors.push(`kata/${dir}/kata.json is missing`)
+              errors.push(`niwa/kata/${dir}/kata.json is missing`)
               continue
             }
             const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as { id?: string; check?: string }
-            if (!meta.id || !meta.check) errors.push(`kata/${dir}/kata.json missing id or check`)
-            else if (!existsSync(join(full, meta.check))) errors.push(`kata/${dir}/${meta.check} is missing`)
-            if (!existsSync(join(full, 'KATA.md'))) errors.push(`kata/${dir}/KATA.md is missing`)
+            if (!meta.id || !meta.check) errors.push(`niwa/kata/${dir}/kata.json missing id or check`)
+            else if (!existsSync(join(full, meta.check))) errors.push(`niwa/kata/${dir}/${meta.check} is missing`)
+            if (!existsSync(join(full, 'KATA.md'))) errors.push(`niwa/kata/${dir}/KATA.md is missing`)
           }
 
           // 7. No tracked .env files (except templates) and no hidden/bidi Unicode outside test fixtures.
@@ -228,7 +230,7 @@ export default defineWorkflow('ci', {
             if (/^\.env(?:[.\-_].*|rc)?$/i.test(base) && !templateSuffixes.some((s) => base.endsWith(s))) {
               errors.push(`tracked env file: ${rel}`)
             }
-            if (rel.startsWith('test/')) continue
+            if (/^(?:[a-z]+\/)?test\//.test(rel)) continue
             const content = readFileSync(join(root, rel), 'utf8')
               .replace(/^\uFEFF/, '')
               .replace(emojiZwjRe, '$1')
@@ -247,9 +249,11 @@ export default defineWorkflow('ci', {
   })
   .job('typecheck', {
     inputs: [
-      'src/**',
+      'niwa/**',
+      'ido/**',
+      'mon/**',
+      'teire/**',
       'test/**',
-      'kata/**',
       'package.json',
       'bun.lock',
       'bunfig.toml',
@@ -273,12 +277,11 @@ export default defineWorkflow('ci', {
   })
   .job('test', {
     inputs: [
-      'src/**',
+      'niwa/**',
+      'ido/**',
+      'mon/**',
+      'teire/**',
       'test/**',
-      'kata/**',
-      'niwa',
-      'niwa.cmd',
-      'niwa.ps1',
       'package.json',
       'bun.lock',
       'bunfig.toml',
@@ -301,13 +304,13 @@ export default defineWorkflow('ci', {
           try {
             let code: number
             if (runAsRootOnLinux) {
-              // Drop CAP_DAC_OVERRIDE / CAP_DAC_READ_SEARCH so chmod 000 tests (e.g. test/hostile.test.ts)
+              // Drop CAP_DAC_OVERRIDE / CAP_DAC_READ_SEARCH so chmod 000 tests (e.g. niwa/test/hostile.test.ts)
               // enforce POSIX permissions even when the CI container runs as uid 0.
               const canDropCaps =
                 await ctx.sh.nothrow`setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search bun --version`
               if (canDropCaps.code === 0) {
                 ;({ code } =
-                  await ctx.sh.nothrow`setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search bun test --reporter=junit --reporter-outfile=junit.xml`)
+                  await ctx.sh.nothrow`setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search bun test --timeout 60000 --reporter=junit --reporter-outfile=junit.xml`)
               } else {
                 // Fallback when CAP_SETPCAP is unavailable: run as nobody (65534:65534) with world-readable tools and writable HOME/out.
                 stageDir = mkdtempSync(join(tmpdir(), 'niwa-ci-test-'))
@@ -321,6 +324,10 @@ export default defineWorkflow('ci', {
                 chmodSync(binDir, 0o755)
                 chmodSync(fakeHome, 0o777)
                 chmodSync(outDir, 0o777)
+                // The tests of mon make their projects here: a sandbox hides the temporary folder.
+                const monDir = join(ctx.workspace, 'node_modules', '.mon-test')
+                mkdirSync(monDir, { recursive: true })
+                chmodSync(monDir, 0o777)
                 for (const tool of ['bun', 'gitleaks']) {
                   const found = await ctx.sh.nothrow`command -v ${tool}`
                   const srcBin = found.stdout.trim()
@@ -335,15 +342,15 @@ export default defineWorkflow('ci', {
                 const hasSetpriv = (await ctx.sh.nothrow`command -v setpriv`).code === 0
                 if (hasSetpriv) {
                   ;({ code } =
-                    await ctx.sh.nothrow`env PATH=${testPath} HOME=${fakeHome} setpriv --reuid=65534 --regid=65534 --clear-groups bun test --reporter=junit --reporter-outfile=${stageJunit}`)
+                    await ctx.sh.nothrow`env PATH=${testPath} HOME=${fakeHome} setpriv --reuid=65534 --regid=65534 --clear-groups bun test --timeout 60000 --reporter=junit --reporter-outfile=${stageJunit}`)
                 } else {
                   ;({ code } =
-                    await ctx.sh.nothrow`su -s /bin/sh nobody -c ${`PATH="${testPath}" HOME="${fakeHome}" bun test --reporter=junit --reporter-outfile="${stageJunit}"`}`)
+                    await ctx.sh.nothrow`su -s /bin/sh nobody -c ${`PATH="${testPath}" HOME="${fakeHome}" bun test --timeout 60000 --reporter=junit --reporter-outfile="${stageJunit}"`}`)
                 }
                 if (existsSync(stageJunit)) copyFileSync(stageJunit, junitPath)
               }
             } else {
-              ;({ code } = await ctx.sh.nothrow`bun test --reporter=junit --reporter-outfile=junit.xml`)
+              ;({ code } = await ctx.sh.nothrow`bun test --timeout 60000 --reporter=junit --reporter-outfile=junit.xml`)
             }
             if (existsSync(junitPath)) {
               await report({ file: 'junit.xml', format: 'junit' }).do(ctx)
@@ -359,18 +366,23 @@ export default defineWorkflow('ci', {
   })
   .job('self-audit', {
     inputs: [
-      'src/**',
-      'kata/**',
-      'niwa',
+      'niwa/**',
+      'ido/**',
+      'mon/**',
+      'teire/**',
+      'test/**',
       'package.json',
       'bun.lock',
       'bunfig.toml',
       '.bun-version',
       '.gitleaks.toml',
+      '.gitattributes',
+      '.gitignore',
       '.github/**',
       '.source/**',
       'AGENTS.md',
       'README.md',
+      'LICENSE',
     ],
     egress: BUN_EGRESS,
     steps: [
@@ -400,18 +412,18 @@ export default defineWorkflow('ci', {
 
           try {
             // 1. Launcher & catalog smoke test.
-            const { stdout: listOut } = await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} ./niwa list`
+            const { stdout: listOut } = await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} ./niwa/niwa list`
             for (const id of ['K001', 'K002', 'K003', 'K004', 'K005', 'K006', 'K007', 'K008', 'K011', 'K012', 'K013']) {
               if (!listOut.includes(id)) throw new Error(`niwa list missing kata ${id}`)
             }
 
             // 2. Dogfood host-independent kata on this repository (K001, K003 with real gitleaks, K011, K012) + save history.
-            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa check K001 K003 K011 K012 --repo . --verbose --save`
+            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa check K001 K003 K011 K012 --repo . --verbose --save`
 
             // 3. Verify diff & report pipeline on saved run.
-            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa diff`
-            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa report --format md`
-            const { stdout: reportJson } = await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa report --format json`
+            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa diff`
+            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa report --format md`
+            const { stdout: reportJson } = await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa report --format json`
             const parsed = JSON.parse(reportJson) as {
               schema: number
               incomplete: boolean
@@ -423,8 +435,8 @@ export default defineWorkflow('ci', {
             }
 
             // 4. Second run + diff idempotence check (0 new, 0 resolved, 0 status/config changes).
-            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa check K001 K003 K011 K012 --repo . --save`
-            const { stdout: diff2Json } = await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa diff --json`
+            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa check K001 K003 K011 K012 --repo . --save`
+            const { stdout: diff2Json } = await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa diff --json`
             const diff2 = JSON.parse(diff2Json) as {
               incomplete: boolean
               new: unknown[]
@@ -452,7 +464,7 @@ export default defineWorkflow('ci', {
             await ctx.sh`git -C ${cleanRepo} add -A`
             await ctx.sh`git -C ${cleanRepo} commit -q -m snapshot`
             await ctx.sh`git -C ${cleanRepo} remote add origin https://source.tanstack.com/@mauc/niwa.git`
-            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa check K002 --repo ${cleanRepo} --verbose`
+            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa check K002 --repo ${cleanRepo} --verbose`
           } finally {
             rmSync(scratch, { recursive: true, force: true })
           }

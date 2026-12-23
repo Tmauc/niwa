@@ -119,7 +119,7 @@ describe("K001 Bun profile", () => {
 
 describe("K001 dogfooding", () => {
   test("niwa passes its own K001", () => {
-    expect(check(join(import.meta.dir, ".."))).toEqual([]);
+    expect(check(join(import.meta.dir, "..", ".."))).toEqual([]);
   });
 });
 
