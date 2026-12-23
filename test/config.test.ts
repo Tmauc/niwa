@@ -145,3 +145,18 @@ describe("renderApprovalCommand", () => {
     expect(() => renderApprovalCommand(["tracker"], 0)).toThrow("positive integer");
   });
 });
+
+test.skipIf(process.platform === "win32")("PATH skips directories and non-executable files before a valid launcher", () => {
+  const first = tempDir(), second = tempDir(), bin = tempDir();
+  mkdirSync(join(first, "niwa"));
+  writeFileSync(join(second, "niwa"), "", { mode: 0o600 });
+  const tool = join(bin, "niwa");
+  writeFileSync(tool, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  expect(resolveTool("niwa", undefined, { PATH: [first, second, bin].join(":") })).toBe(tool);
+});
+
+test("accepts UTF-8 config files with a Windows byte order mark", () => {
+  const file = join(tempDir(), "config été.json");
+  writeFileSync(file, '\uFEFF{"owner":"octocat","lang":"fr"}');
+  expect(loadConfig({ TEIRE_CONFIG: file }).config.lang).toBe("fr");
+});

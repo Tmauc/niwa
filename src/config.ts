@@ -83,7 +83,7 @@ function parseExecutablePath(value: unknown, where: string, env: Env, platform: 
     : value.startsWith("~/") || (platform === "win32" && value.startsWith("~\\"))
       ? p.join(home, value.slice(2))
       : value;
-  if (!p.isAbsolute(expanded)) throw new ConfigError(`${where}: absolute path or path starting with ~/ expected: ${value}`);
+  if (!p.isAbsolute(expanded) || (platform === "win32" && p.parse(expanded).root.length === 1)) throw new ConfigError(`${where}: absolute path or path starting with ~/ expected: ${value}`);
   return expanded;
 }
 
@@ -130,7 +130,7 @@ export function parseConfig(raw: unknown, env: Env = process.env, platform: Node
 function readConfigFile(path: string, env: Env): Config {
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(path, "utf8"));
+    raw = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
   } catch (error) {
     throw new ConfigError(`config ${path}: unreadable JSON (${(error as Error).message})`);
   }
@@ -166,7 +166,7 @@ export function resolveTool(
   configured: string | undefined,
   env: Env = process.env,
   platform: NodeJS.Platform = process.platform,
-  exists: (p: string) => boolean = existsSync,
+  exists?: (p: string) => boolean,
 ): string {
   if (configured) return resolveLauncher(configured, platform, exists);
   const found = findOnPath(name, env, platform, exists);

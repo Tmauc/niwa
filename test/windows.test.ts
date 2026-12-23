@@ -256,3 +256,69 @@ describe("Windows runtime helpers", () => {
     expect(readFileSync(dest, "utf8")).toBe("new");
   });
 });
+
+test.skipIf(process.platform === "win32")("a graceful exit after the timeout cannot count as success", async () => {
+  const result = await execute(["/bin/sh", "-c", "trap 'exit 0' TERM; sleep 10"], tempDir(), reducedEnv(process.env), 400);
+  expect(result.timedOut).toBe(true);
+  expect(result.code).toBeNull();
+});
+
+test("a missing program has no exit code or signal", async () => {
+  const cwd = tempDir();
+  const result = await execute([join(cwd, "missing program.exe")], cwd, reducedEnv(process.env), 5000);
+  expect(result).toMatchObject({ missing: true, code: null, signal: null, timedOut: false });
+});
+
+test("Windows launcher lookup accepts quoted Path entries with spaces and accents", () => {
+  const cmd = "C:\\Outils partagés\\niwa.cmd";
+  expect(findOnPath("niwa", { Path: 'C:\\empty;"C:\\Outils partagés"' }, "win32", p => p === cmd)).toBe(cmd);
+});
+
+test("Windows resolves named .cmd launchers on Path and relative launchers from the requested cwd", () => {
+  const cwd = "D:\\Projet été";
+  const bin = cwd + "\\mes outils";
+  const paths = [bin + "\\niwa.cmd", bin + "\\bunfig.toml", bin + "\\src\\index.ts"];
+  const opts = {
+    platform: "win32" as const,
+    exists: (file: string) => paths.includes(file),
+    readFile: () => readFileSync(join(ROOT, "test/fixtures/launchers/niwa.cmd"), "utf8"),
+  };
+  for (const name of ["niwa.cmd", ".\\mes outils\\niwa.cmd", ".\\mes outils\\niwa"]) {
+    const result = resolveSpawn([name, "a b"], cwd, { Path: bin }, opts);
+    expect(result).toMatchObject({ cwd: bin, env: { NIWA_CWD: cwd } });
+    if (!("refused" in result)) expect(result.argv.slice(-2)).toEqual([paths[2]!, "a b"]);
+  }
+});
+
+test("Windows configured launcher paths must identify their drive or share", () => {
+  for (const niwa of ["\\outils\\niwa", "/tools/niwa", "D:niwa"]) {
+    expect(() => parseConfig({ owner: "octocat", niwa }, {}, "win32")).toThrow("absolute path");
+  }
+  for (const niwa of ["D:\\Outils partagés\\niwa", "\\\\serveur\\équipe\\niwa.cmd"]) {
+    expect(parseConfig({ owner: "octocat", niwa }, {}, "win32").niwa).toBe(niwa);
+  }
+});
+
+test("missing .cmd dependencies identify the actual missing file", () => {
+  const cmd = "D:\\Outils été\\niwa.cmd";
+  const entry = "D:\\Outils été\\src\\index.ts";
+  const config = "D:\\Outils été\\bunfig.toml";
+  for (const missingPath of [entry, config]) {
+    const result = resolveSpawn([cmd], "C:\\repo", {}, {
+      platform: "win32", exists: p => p !== missingPath,
+      readFile: () => readFileSync(join(ROOT, "test/fixtures/launchers/niwa.cmd"), "utf8"),
+    });
+    expect(result).toMatchObject({ missing: true, missingPath });
+  }
+});
+
+test("captured paths preserve accented characters split between pipe reads", async () => {
+  const script = [
+    'import { writeSync } from "node:fs";',
+    'for (const fd of [1, 2]) writeSync(fd, Buffer.from([0xc3]));',
+    'await Bun.sleep(100);',
+    'for (const fd of [1, 2]) writeSync(fd, Buffer.from([0xa9]));',
+  ].join("\n");
+  const result = await execute([process.execPath, "-e", script], tempDir(), reducedEnv(process.env), 5000);
+  expect([result.stdout, result.stderr]).toEqual(["é", "é"]);
+});

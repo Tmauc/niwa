@@ -51,7 +51,7 @@ test("ship refuses when approvalCommand is not configured", async () => {
     HOME: root,
     TMPDIR: root,
     XDG_STATE_HOME: join(root, "state"),
-    TEIRE_CONFIG: writeTeireConfig(root, { niwa: "/usr/bin/true" }),
+    TEIRE_CONFIG: writeTeireConfig(root, { niwa: process.execPath }),
   };
   await expect(ship(7, root, env)).rejects.toThrow("approvalCommand is not configured");
 });

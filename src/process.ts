@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, renameSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
 import { dirname, join, posix, win32 } from "node:path";
 
 export type Env = Record<string, string | undefined>;
@@ -41,18 +41,29 @@ export function resolveLauncher(
   return path;
 }
 
+function executable(file: string): boolean {
+  try {
+    if (!statSync(file).isFile()) return false;
+    accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Finds an executable on `env.PATH` (`Path` on Windows), or null. */
 export function findOnPath(
   name: string,
   env: Env = process.env,
   platform: NodeJS.Platform = process.platform,
-  exists: (p: string) => boolean = existsSync,
+  exists: (p: string) => boolean = executable,
 ): string | null {
   const pathVal = envValue(env, "PATH", platform) ?? "";
   const sepChar = platform === "win32" ? ";" : ":";
   const pathJoin = platform === "win32" ? win32.join : posix.join;
   const candidates = launcherCandidates(name, platform);
-  for (const dir of pathVal.split(sepChar)) {
+  for (const item of pathVal.split(sepChar)) {
+    const dir = platform === "win32" ? item.replace(/^"([^"]*)"$/, "$1") : item;
     if (!dir) continue;
     for (const candidate of candidates) {
       const full = pathJoin(dir, candidate);
@@ -198,7 +209,7 @@ function withEnvVar(env: Env, name: string, value: string, platform: NodeJS.Plat
 
 export type ResolvedSpawn =
   | { argv: string[]; cwd: string; env: Env; missing?: false }
-  | { argv: string[]; cwd: string; env: Env; missing: true }
+  | { argv: string[]; cwd: string; env: Env; missing: true; missingPath: string }
   | { refused: string };
 
 /** Resolves an argv for spawn: on Windows, rewrites recognized suite `.cmd` launchers to direct Bun calls and refuses arbitrary `.cmd`/`.bat` files. */
@@ -219,11 +230,12 @@ export function resolveSpawn(
   const readFile = opts.readFile ?? ((p: string) => readFileSync(p, "utf8"));
   const bunExec = opts.bunExec ?? process.execPath;
   const rawCmd = argv[0];
-  const resolved = !/[\\/]/.test(rawCmd) && !/\.(?:exe|cmd|bat)$/i.test(rawCmd)
-    ? findOnPath(rawCmd, env, platform, exists) ?? rawCmd
-    : resolveLauncher(rawCmd, platform, exists);
+  const resolved = /[\\/]/.test(rawCmd)
+    ? resolveLauncher(win32.resolve(cwd, rawCmd), platform, exists)
+    : findOnPath(rawCmd, env, platform, opts.exists);
+  if (!resolved) return { argv, cwd, env, missing: true, missingPath: rawCmd };
   if (!/\.(?:cmd|bat)$/i.test(resolved)) return { argv: [resolved, ...argv.slice(1)], cwd, env };
-  if (!exists(resolved)) return { argv: [resolved, ...argv.slice(1)], cwd, env, missing: true };
+  if (!exists(resolved)) return { argv, cwd, env, missing: true, missingPath: resolved };
   let content: string;
   try {
     content = readFile(resolved);
@@ -235,8 +247,9 @@ export function resolveSpawn(
     return { refused: `Refused to execute unrecognized batch launcher ${resolved} via cmd.exe (CVE-2024-27980): use an .exe or a direct Bun launcher` };
   }
   const childCwd = direct.cwd ?? cwd;
-  if (!exists(direct.entry) || (direct.config && !exists(direct.config))) {
-    return { argv: [...direct.argv, ...argv.slice(1)], cwd: childCwd, env, missing: true };
+  const missingPath = [direct.entry, direct.config].find(path => path && !exists(path));
+  if (missingPath) {
+    return { argv: [...direct.argv, ...argv.slice(1)], cwd: childCwd, env, missing: true, missingPath };
   }
   const childEnv = direct.cwdEnv ? withEnvVar(env, direct.cwdEnv, cwd, platform) : env;
   return { argv: [...direct.argv, ...argv.slice(1)], cwd: childCwd, env: childEnv };
@@ -256,7 +269,7 @@ export function execute(argv: string[], cwd: string, env: Env, timeoutMs: number
     return Promise.resolve({ code: 126, signal: null, durationMs: 0, stdout: "", stderr: prepared.refused, timedOut: false, missing: false, truncated: false });
   }
   if (prepared.missing) {
-    return Promise.resolve({ code: null, signal: null, durationMs: 0, stdout: "", stderr: `ENOENT: ${prepared.argv[0]}`, timedOut: false, missing: true, truncated: false });
+    return Promise.resolve({ code: null, signal: null, durationMs: 0, stdout: "", stderr: `ENOENT: ${prepared.missingPath}`, timedOut: false, missing: true, truncated: false });
   }
   return new Promise(resolve => {
     const started = performance.now();
@@ -270,13 +283,13 @@ export function execute(argv: string[], cwd: string, env: Env, timeoutMs: number
       detached: !isWin,
       windowsHide: true,
     });
-    const append = (old: string, chunk: Buffer) => {
-      const next = old + chunk.toString();
+    const append = (old: string, chunk: string) => {
+      const next = old + chunk;
       if (next.length > limit) truncated = true;
       return next.slice(-limit);
     };
-    child.stdout.on("data", chunk => { stdout = append(stdout, chunk); });
-    child.stderr.on("data", chunk => { stderr = append(stderr, chunk); });
+    child.stdout.setEncoding("utf8").on("data", chunk => { stdout = append(stdout, chunk); });
+    child.stderr.setEncoding("utf8").on("data", chunk => { stderr = append(stderr, chunk); });
     const kill = (signal: NodeJS.Signals, tree = false) => {
       try {
         if (!child.pid) return;
@@ -311,7 +324,7 @@ export function execute(argv: string[], cwd: string, env: Env, timeoutMs: number
       if (escalation) clearTimeout(escalation);
       if (cleanupTimer) clearTimeout(cleanupTimer);
       if (!isWin) kill("SIGKILL");
-      resolve({ code, signal, durationMs: Math.round(performance.now() - started), stdout, stderr, timedOut, missing, truncated });
+      resolve({ code: timedOut || missing ? null : code, signal: signal ?? null, durationMs: Math.round(performance.now() - started), stdout, stderr, timedOut, missing, truncated });
     });
   });
 }
