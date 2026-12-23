@@ -568,6 +568,16 @@ describe("K015 temp leftovers & unread", () => {
     expect(run(0).find((x) => x.rule === "UNREAD")?.message).toContain("time limit reached");
   });
 
+  test("caches that take the whole budget leave the old temp items their share", () => {
+    const home = tempDir();
+    for (let i = 0; i < 40; i++) writeSized(join(home, `.cache/uv/f${i}`), 10, 1);
+    writeSized(join(home, "tmp/old-prog-AbCdEf/big.bin"), 2 * MiB, 20);
+    ageDir(join(home, "tmp/old-prog-AbCdEf"), 20);
+    const found = check(home, baseParams(), emptyEnv(home), { platform: "linux", root: tempDir(), disks: [], now: NOW, maxGlobalEntries: 20 });
+    expect(found.filter((f) => f.rule === "TEMP-LEFTOVERS").map((f) => f.id)).toEqual(["old-prog"]);
+    expect(found.filter((f) => f.message.includes("time limit"))).toEqual([]);
+  });
+
   test("unreadable cache folder yields a single UNREAD finding", () => {
     if (WINDOWS || process.getuid?.() === 0) return;
     const home = tempDir();
