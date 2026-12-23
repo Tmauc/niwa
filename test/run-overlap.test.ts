@@ -1,7 +1,7 @@
 // Attack 06: project containing TOOLS (e.g. ~/.local) or --write ~/.local reopens ~/.local/bin writable; project equal to /tmp re-mounts real /tmp.
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { SandboxError, isMaskedRoot, projectOf } from "../src/run/sandbox";
 
@@ -39,7 +39,8 @@ describe("06: masked roots and TOOLS overlap", () => {
 
   test.skipIf(process.platform === "win32")("projectOf refuses masked system roots like /tmp, /mnt, /srv, and / (skipped on Windows: no POSIX roots)", () => {
     const s = setup();
-    for (const root of ["/", "/tmp", "/var/tmp", "/mnt", "/srv"]) {
+    // macOS has no /mnt nor /srv; the names are covered by isMaskedRoot above.
+    for (const root of ["/", "/tmp", "/var/tmp", "/mnt", "/srv"].filter((d) => existsSync(d))) {
       expect(() => projectOf(root, s.home)).toThrow(SandboxError);
     }
   });

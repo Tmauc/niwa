@@ -3,12 +3,12 @@ import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agentConfigs, installAgents, probeAgentHooks } from "../src/guard/install";
-import { tempDir } from "./helpers";
+import { childEnv, tempDir } from "./helpers";
 
 const root = join(import.meta.dir, "..");
 function installed(policy?: string) {
   const HOME = tempDir();
-  const env = { HOME, PATH: "/usr/bin:/bin" };
+  const env = childEnv({ HOME, PATH: "/usr/bin:/bin" });
   if (policy) { mkdirSync(join(HOME, ".config/mon"), { recursive: true }); writeFileSync(join(HOME, ".config/mon/policy.json"), policy); }
   expect(installAgents(false, env, root)).toBe(0);
   return { HOME, env, specs: agentConfigs(process.platform, process.execPath, root, env) };

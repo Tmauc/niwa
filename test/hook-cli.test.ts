@@ -14,7 +14,6 @@ function invokeHook(home: string, agent: string, input: string) {
     stdout: "pipe",
     stderr: "pipe",
     env: childEnv({ HOME: home, PATH: "/usr/bin:/bin", XDG_CONFIG_HOME: join(home, ".config"), XDG_STATE_HOME: join(home, ".local", "state") }),
-    timeout: 5000,
   });
   return {
     code: proc.exitCode,

@@ -396,13 +396,17 @@ export function probeAgentHooks(env: Env = process.env, root = join(import.meta.
         : { argv: [process.execPath, `--cwd=${root}`, `--config=${bunfig}`, "--no-env-file", entry, "hook", agent] };
       const invoke = (payload: unknown) => {
         try {
-          const run = spawnSync(inv.argv[0]!, inv.argv.slice(1), {
+          const spawn = () => spawnSync(inv.argv[0]!, inv.argv.slice(1), {
             input: Buffer.from(JSON.stringify(payload)),
             stdio: ["pipe", "pipe", "pipe"],
             env: { ...env, XDG_CONFIG_HOME: cfgHome, XDG_STATE_HOME: tempState },
             timeout: 5000,
             windowsVerbatimArguments: inv.windowsVerbatimArguments,
           });
+          const started = performance.now();
+          let run = spawn();
+          // Bun 1.3 on Windows may end the first timed process at once, as if its time were already up.
+          if (run.signal && performance.now() - started < 2500) run = spawn();
           if (run.error) return { exit: run.error.message, json: null };
           return { exit: `exit=${run.status}`, json: run.status === 0 ? (JSON.parse(run.stdout.toString() || "{}") as Json) : null };
         } catch (error) {
