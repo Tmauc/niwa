@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DEFAULTS, type Entry, type WinStatus, check, entryFindings, launchdEntry, packageFiles, parseCrontab, parseUnit, preloads, profileFindings, windowsFindings } from "../kata/K008-persistence/check";
 import { type Context, hiddenCode, programs, suspicious } from "../kata/K008-persistence/suspicious";
@@ -252,7 +252,8 @@ describe.skipIf(WINDOWS)("K008 on Linux and macOS", () => {
     expect(suspicious("/usr/bin/env", as(uid))).toBeUndefined();
     expect(suspicious("/nonexistent/tool", as(uid))).toBeUndefined(); // only root can create it
     // This very file, seen by another account: outside /tmp, where the folder alone would be enough.
-    if (uid !== 0) expect(suspicious(`python3 ${import.meta.path}`, as(uid + 1))).toBeString();
+    // In CI the checkout belongs to root, whom nobody else can replace: nothing to prove there.
+    if (statSync(import.meta.path).uid !== 0) expect(suspicious(`python3 ${import.meta.path}`, as(uid + 1))).toBeString();
   });
 
   test("autostart files, ld.so.preload, profiles and the environment of niwa", () => {

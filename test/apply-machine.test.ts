@@ -552,7 +552,8 @@ describe("K005 apply (display only, no --write)", () => {
 
     const shown = cli(["apply", "K005", "--config", cfg]);
     expect([0, 3]).toContain(shown.code);
-    if (shown.code === 0) expect(shown.out).toContain("display only");
+    // A container has nothing K005 can check: it says so instead.
+    if (shown.code === 0) expect(shown.out).toMatch(/display only|K005: skipped — no Linux security tools/);
 
     const list = cli(["list"]);
     expect(list.out).toMatch(/^K001 .*\(niwa apply: mechanical fixes, the rest by hand\)$/m);

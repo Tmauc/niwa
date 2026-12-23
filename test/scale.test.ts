@@ -14,7 +14,8 @@ const kataWith = (script: string): Kata => {
 const pidAlive = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
-    return true;
+    // A dead process nobody has waited for keeps its number: usual in a container, whose first process collects none.
+    return process.platform !== "linux" || !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
   } catch {
     return false;
   }
