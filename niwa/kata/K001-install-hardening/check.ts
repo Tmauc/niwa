@@ -279,6 +279,15 @@ export function composeImages(text: string, unread?: (reason: string) => void): 
 /** pnpm settings expected in pnpm-workspace.yaml beside minimumReleaseAge. */
 export const POLICY: Record<string, string> = { minimumReleaseAgeStrict: "true", minimumReleaseAgeIgnoreMissingTime: "false", blockExoticSubdeps: "true", trustPolicy: "no-downgrade", strictDepBuilds: "true" };
 
+const LOCKS: Record<string, string> = {
+  "bun.lock": "BUN-LOCK",
+  "pnpm-lock.yaml": "JS-LOCK",
+  "package-lock.json": "JS-LOCK",
+  "npm-shrinkwrap.json": "JS-LOCK",
+  "yarn.lock": "JS-LOCK",
+  "uv.lock": "PY-LOCK",
+};
+
 /** The Bun profile: a Bun lockfile and no pnpm one. */
 export const isBun = (files: { has(path: string): boolean }) => (files.has("bun.lock") || files.has("bun.lockb")) && !files.has("pnpm-lock.yaml");
 
@@ -326,6 +335,17 @@ export function check(root: string, params: Params = DEFAULTS): Finding[] {
   const pkgPath = join(root, "package.json");
   const hasJs = on("js") && existsSync(pkgPath);
   const bun = isBun(rel);
+
+  // --- Lockfiles, wherever they are ---------------------------------------
+  // A local proxy (mon, Verdaccio...) puts its own address in some lockfiles: it works on this machine only.
+  for (const [r, file] of rel) {
+    const rule = LOCKS[basename(r)];
+    if (!rule || !on(rule === "PY-LOCK" ? "python" : "js")) continue;
+    const local = [...(read(file) ?? "").matchAll(/\bhttps?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?(?=[/"'\s]|$)/gm)];
+    if (local.length > 0) {
+      add(rule, file, 0, `${local.length} address(es) of this machine (${local[0]![0]}), often a local registry proxy: installs fail everywhere else, and ido cannot look these packages up. Put the public registry back before committing (for mon: its README, "Side effects")`, "local-registry");
+    }
+  }
 
   // --- JavaScript, common part -------------------------------------------
   const pkg = hasJs ? asObject(JSON.parse(read(pkgPath) || "{}")) : {};

@@ -60,6 +60,16 @@ describe("K001 Bun profile", () => {
     expect(check(root).find((f) => f.rule === "DEPS-BOT")?.message).toContain("bun");
   });
 
+  test("a lockfile that holds the address of a local proxy is reported, a public or private one is not", () => {
+    const found = (file: string, text: string) =>
+      check(tree(tempDir(), { "package.json": "{}", "pyproject.toml": "", [file]: text })).filter((f) => f.id?.endsWith("local-registry")).map((f) => [f.rule, f.path, f.severity]);
+    const bun = (url: string) => `{ "packages": { "a": ["a@1.0.0", "${url}", {}, "sha512-x=="] } }`;
+    expect(found("bun.lock", bun("http://127.0.0.1:4874/npm/a/-/a-1.0.0.tgz"))).toEqual([["BUN-LOCK", "bun.lock", "medium"]]);
+    expect(found("sub/uv.lock", 'source = { registry = "http://localhost:4874/pypi/simple" }')).toEqual([["PY-LOCK", "sub/uv.lock", "medium"]]);
+    expect(found("yarn.lock", "  resolved http://[::1]:4873/a/-/a-1.0.0.tgz")).toEqual([["JS-LOCK", "yarn.lock", "medium"]]);
+    for (const url of ["", "https://registry.npmjs.org/a/-/a-1.0.0.tgz", "https://npm.example.com/a.tgz", "https://localhost.example.com/a.tgz", "https://127.0.0.1.example.com/a.tgz"]) expect(found("bun.lock", bun(url))).toEqual([]);
+  });
+
   test("bunfig.toml: release age in seconds, invalid TOML reported", () => {
     const base = { "package.json": JSON.stringify({ devEngines: { packageManager: { name: "bun", version: "1.3.10" } }, trustedDependencies: ["sharp"] }), "bun.lock": "{}" };
     const ageOf = (bunfig: string) => check(tree(tempDir(), { ...base, "bunfig.toml": bunfig })).map((f) => f.message);
