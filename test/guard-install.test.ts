@@ -1,14 +1,15 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { agentConfigs, installAgents, uninstallAgents } from "../src/guard/install";
-import { tempDir } from "./helpers";
+import { agentConfigs, commandInvocation, installAgents, uninstallAgents } from "../src/guard/install";
+import { childEnv, tempDir } from "./helpers";
 
 const root = join(import.meta.dir, "..");
 const read = (file: string) => readFileSync(file, "utf8");
 function fixture() {
   const HOME = tempDir();
-  const env = { HOME, XDG_CONFIG_HOME: join(HOME, "config"), XDG_STATE_HOME: join(HOME, "state"), PATH: "/usr/bin:/bin" };
+  const env = childEnv({ HOME, XDG_CONFIG_HOME: join(HOME, "config"), XDG_STATE_HOME: join(HOME, "state"), PATH: "/usr/bin:/bin" });
   const specs = agentConfigs(process.platform, process.execPath, root, env);
   for (const spec of specs) mkdirSync(dirname(spec.path), { recursive: true });
   const claude = specs[0]!.path;
@@ -30,17 +31,37 @@ test("actual installed commands start Bun in mon from an untrusted repository", 
   for (const spec of specs) {
     const json = JSON.parse(read(spec.path));
     const handler = (json.hooks ?? json["mon-agent-guard"]).PreToolUse[0].hooks[0];
-    const argv = handler.args ? [handler.command, ...handler.args] : ["/bin/sh", "-c", handler.command];
+    const inv = commandInvocation(handler, process.platform, env.ComSpec);
     const event = spec.agent === "antigravity"
       ? { hookEventName: "PreToolUse", toolCall: { name: "view_file", args: { AbsolutePath: ".env.local" } } }
       : { hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: ".env.local" } };
-    const proc = Bun.spawnSync(argv, { cwd: repo, env, stdin: Buffer.from(JSON.stringify({ cwd: repo, ...event })), timeout: 5000 });
-    expect(proc.exitCode).toBe(0);
+    const proc = spawnSync(inv.argv[0]!, inv.argv.slice(1), {
+      cwd: repo,
+      env,
+      input: Buffer.from(JSON.stringify({ cwd: repo, ...event })),
+      timeout: 5000,
+      windowsVerbatimArguments: inv.windowsVerbatimArguments,
+    });
+    expect(proc.error).toBeUndefined();
+    expect(proc.status).toBe(0);
     const out = JSON.parse(proc.stdout.toString());
     expect(out.decision ?? out.hookSpecificOutput?.permissionDecision).toBe("deny");
     expect(out.reason ?? out.hookSpecificOutput?.permissionDecisionReason).toContain("mon:secrets");
     expect(handler.args ?? handler.command).toContain(`--cwd=${root}`);
   }
+});
+
+test("commandInvocation formats direct args, POSIX sh, and Windows cmd.exe invocations", () => {
+  expect(commandInvocation({ command: "/opt/bun", args: ["--no-env-file", "x"] }, "linux")).toEqual({
+    argv: ["/opt/bun", "--no-env-file", "x"],
+  });
+  expect(commandInvocation({ command: "'bun' 'hook' 'codex'" }, "darwin")).toEqual({
+    argv: ["/bin/sh", "-c", "'bun' 'hook' 'codex'"],
+  });
+  expect(commandInvocation({ command: '"C:\\bun\\bun.exe" "hook" "codex"' }, "win32", "C:\\Windows\\System32\\cmd.exe")).toEqual({
+    argv: ["C:\\Windows\\System32\\cmd.exe", "/d", "/s", "/c", '""C:\\bun\\bun.exe" "hook" "codex""'],
+    windowsVerbatimArguments: true,
+  });
 });
 
 test("matcher groups, unrelated index.ts hooks, comments and linked settings survive reinstall and uninstall", () => {

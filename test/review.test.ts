@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentName, evaluateHookInput } from "../src/guard/hook";
+import { evaluateCommand } from "../src/guard/rules";
+import { DEFAULT_GUARD_POLICY } from "../src/policy";
 import { tempDir } from "./helpers";
 
 for (const kind of ["benign", "dangerous"]) {
@@ -24,3 +26,16 @@ for (const kind of ["benign", "dangerous"]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("macOS per-user TMPDIR allows deleting build dirs inside the project, never /var or outside", () => {
+  const home = "/var/folders/q5/abc123/T/mon-test";
+  const cwd = `${home}/project`;
+  const ctx = { cwd, home, repoRoot: cwd, platform: "darwin" as const, policy: DEFAULT_GUARD_POLICY };
+  expect(evaluateCommand("rm -rf ./dist ./coverage", ctx)).toBeNull();
+  expect(evaluateCommand("rm -rf /private/var/folders/q5/abc123/T/mon-test/project/dist", ctx)).toBeNull();
+  expect(evaluateCommand("rm -rf /var/folders/q5/abc123/T/mon-test/project", ctx)?.rule).toBe("destructive");
+  expect(evaluateCommand("rm -rf /var/folders/q5/abc123/T/other", ctx)?.rule).toBe("destructive");
+  expect(evaluateCommand("rm -rf /var/folders/q5/abc123/T", ctx)?.rule).toBe("destructive");
+  expect(evaluateCommand("rm -rf /var/folders", ctx)?.rule).toBe("destructive");
+  expect(evaluateCommand("rm -rf /var/db/foo", ctx)?.rule).toBe("destructive");
+});

@@ -13,6 +13,16 @@ import { type Policy, policyReader } from "../src/policy";
 export const tempDir = () => mkdtempSync(join(tmpdir(), "mon-test-"));
 export const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 
+/** Keep Windows runtime env vars (SystemRoot, ComSpec, TEMP, …) while isolating HOME/USERPROFILE. */
+export function childEnv<T extends Record<string, string | undefined>>(base: T): T & { ComSpec?: string; USERPROFILE?: string } {
+  if (process.platform !== "win32") return base;
+  const keep: Record<string, string | undefined> = {};
+  for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "SYSTEMDRIVE", "TEMP", "TMP"]) {
+    if (process.env[key]) keep[key] = process.env[key];
+  }
+  return { ...keep, USERPROFILE: base.HOME ?? base.USERPROFILE, ...base };
+}
+
 const encoder = new TextEncoder();
 
 /** A minimal ustar archive, gzipped. */

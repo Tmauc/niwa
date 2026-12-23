@@ -7,6 +7,11 @@ import { variables } from "../env";
 import { home, loadPolicy, policyPath } from "../policy";
 import { AGENTS, type Env, SandboxError, bwrapArgs, cleanEnv, clearPlaceholder, lockedOf, placeholderPaths, projectOf, watchClaudeJson, watchLocked } from "./sandbox";
 
+/** Refuse cleanly on platforms without the Linux bubblewrap sandbox. */
+export function assertSandboxPlatform(platform: NodeJS.Platform): void {
+  if (platform !== "linux") throw new SandboxError(`mon run: not available on ${platform} yet, the command was not run`);
+}
+
 export async function runSandboxed(argv: string[], cwd: string, env: Env): Promise<number> {
   const at = argv.indexOf("--");
   const command = at < 0 ? [] : argv.slice(at + 1);
@@ -16,7 +21,7 @@ export async function runSandboxed(argv: string[], cwd: string, env: Env): Promi
   });
   if (command.length === 0) throw new SandboxError("mon run: nothing to run (mon run -- <command>)");
   // Never run it unprotected instead: the caller believes it is.
-  if (process.platform !== "linux") throw new SandboxError(`mon run: not available on ${process.platform} yet, the command was not run`);
+  assertSandboxPlatform(process.platform);
   const bwrap = Bun.which("bwrap", { PATH: "/usr/bin:/bin" });
   if (!bwrap) throw new SandboxError("mon run: bubblewrap is missing (apt install bubblewrap), the command was not run");
   const given = (paths: string[] | undefined) => (paths ?? []).map((p) => {

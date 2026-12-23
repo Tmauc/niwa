@@ -2,8 +2,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { assertSandboxPlatform, runSandboxed } from "../src/run/run";
 import { SandboxError, bwrapArgs, cleanEnv, gitPaths, projectOf } from "../src/run/sandbox";
 
 const MON = resolve(import.meta.dir, "../mon");
@@ -112,8 +113,17 @@ test("variables: secret names out, the others in", () => {
   expect(cleanEnv({ PATH: "p", GH_TOKEN: "1", AWS_PROFILE: "1", SSH_AUTH_SOCK: "1", MY_API_KEY: "1", KEYBOARD: "k" }, [])).toEqual({ PATH: "p", KEYBOARD: "k" });
 });
 test("a project holding the home is refused", () => {
-  const dir = mkdtempSync("/tmp/mon-p-"); folders.push(dir); mkdirSync(join(dir, "home"));
+  const dir = mkdtempSync(join(tmpdir(), "mon-p-")); folders.push(dir); mkdirSync(join(dir, "home"));
   expect(() => projectOf(dir, join(dir, "home"))).toThrow(SandboxError);
   expect(gitPaths(dir)).toEqual({ writable: [], locked: [] });
   expect(bwrapArgs({ home: join(dir, "home"), project: dir, read: [], write: [], network: false, terminal: false })).toContain("--unshare-net");
+});
+test("mon run refuses clearly outside Linux", () => {
+  expect(() => assertSandboxPlatform("linux")).not.toThrow();
+  expect(() => assertSandboxPlatform("darwin")).toThrow(/not available on darwin yet/);
+  expect(() => assertSandboxPlatform("win32")).toThrow(/not available on win32 yet/);
+});
+test.skipIf(process.platform === "linux")("mon run refuses to execute on non-Linux hosts (skipped on Linux: sandbox exists here)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mon-run-nonlinux-")); folders.push(dir);
+  await expect(runSandboxed(["--", "echo", "hi"], dir, process.env)).rejects.toThrow(SandboxError);
 });

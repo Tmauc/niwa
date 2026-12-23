@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentName, evaluateHookInput } from "../src/guard/hook";
+import { type AgentName, evaluateHookInput, resolvePhysicalPath } from "../src/guard/hook";
 import { evaluateFileTool } from "../src/guard/rules";
 import { DEFAULT_GUARD_POLICY } from "../src/policy";
 import { tempDir } from "./helpers";
@@ -79,6 +79,31 @@ test("file tools follow linked directories before .. and protect new files and b
   expect((await read("nested/../auth.json")).verdict?.rule).toBe("secrets");
   expect((await call({ tool_name: "Write", tool_input: { file_path: "alias/hooks.json" } })).verdict?.rule).toBe("self-tamper");
   expect((await read("alias/readme")).decision).toBe("allow");
+});
+
+test("resolvePhysicalPath splits mixed separators on Windows and follows links before ..", () => {
+  const winLinks = new Map<string, string>([
+    ["C:\\work\\project\\nested", "\\\\?\\C:\\Users\\Me\\.codex\\sub"],
+    ["C:\\work\\project\\config", "../.codex"],
+    ["C:\\work\\project\\drive-rel", "\\Users\\Me\\.codex\\auth.json"],
+  ]);
+  const winOps = {
+    isLink: (p: string) => winLinks.has(p),
+    readLink: (p: string) => winLinks.get(p)!,
+  };
+  expect(resolvePhysicalPath("C:\\work\\project\\nested/../auth.json", winOps, "win32")).toBe("C:\\Users\\Me\\.codex\\auth.json");
+  expect(resolvePhysicalPath("C:\\work\\project\\config/auth.json", winOps, "win32")).toBe("C:\\work\\.codex\\auth.json");
+  expect(resolvePhysicalPath("C:\\work\\project\\drive-rel", winOps, "win32")).toBe("C:\\Users\\Me\\.codex\\auth.json");
+
+  const macLinks = new Map<string, string>([
+    ["/var", "/private/var"],
+    ["/private/var/proj/nested", "/Users/me/.codex/sub"],
+  ]);
+  const macOps = {
+    isLink: (p: string) => macLinks.has(p),
+    readLink: (p: string) => macLinks.get(p)!,
+  };
+  expect(resolvePhysicalPath("/var/proj/nested/../auth.json", macOps, "darwin")).toBe("/Users/me/.codex/auth.json");
 });
 
 test("fabricated macOS and Windows paths include case variants and home expansions", () => {

@@ -1,6 +1,7 @@
 // Attack 08: watchLocked silently deletes empty directories created at missing locked files and uses colliding Date.now() backup names.
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { watchLocked } from "../src/run/sandbox";
 
@@ -8,7 +9,7 @@ const folders: string[] = [];
 afterEach(() => { for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 test("an empty directory created at a missing locked file path is reported and moved aside, not silently deleted", () => {
-  const root = mkdtempSync("/tmp/mon-atk08-");
+  const root = mkdtempSync(join(tmpdir(), "mon-atk08-"));
   folders.push(root);
   const target = join(root, "settings.local.json");
   const restore = watchLocked([target]);
@@ -20,7 +21,7 @@ test("an empty directory created at a missing locked file path is reported and m
 });
 
 test("watchLocked continues restoring other paths if one rename fails and uses non-colliding backup names", () => {
-  const root = mkdtempSync("/tmp/mon-atk08-");
+  const root = mkdtempSync(join(tmpdir(), "mon-atk08-"));
   folders.push(root);
   const real1 = join(root, "real1");
   const real2 = join(root, "real2");

@@ -44,6 +44,12 @@ const inside = (parent: string, child: string) => {
 };
 
 const MASKED_ROOTS = ["/tmp", "/var/tmp", "/run", "/var/log", "/mnt", "/media", "/srv"];
+const MAC_MASKED_ALIASES = ["/private/tmp", "/private/var/tmp", "/private/var/run", "/private/var/log"];
+
+/** True when `dir` is `/` or a masked system root (including macOS `/private` aliases). */
+export function isMaskedRoot(dir: string): boolean {
+  return dir === "/" || MASKED_ROOTS.includes(dir) || MAC_MASKED_ALIASES.includes(dir);
+}
 
 /** The folder to work in: the repository of the current folder, else that folder. Never a home, its parents, or a masked root. */
 export function projectOf(cwd: string, home: string): string {
@@ -53,7 +59,7 @@ export function projectOf(cwd: string, home: string): string {
     if (dirname(d) === d) break;
   }
   if (inside(dir, realpathSync(home))) throw new SandboxError(`${dir} holds the whole home folder: run it from a project`);
-  if (dir === "/" || MASKED_ROOTS.includes(dir)) throw new SandboxError(`${dir} is a masked system folder: run it from a project`);
+  if (isMaskedRoot(dir)) throw new SandboxError(`${dir} is a masked system folder: run it from a project`);
   return dir;
 }
 

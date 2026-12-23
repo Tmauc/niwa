@@ -3,7 +3,7 @@
 // agent-specific allow/deny response. Never crashes silently: unexpected errors turn into a deny
 // (or log in observe mode) using the exact protocol that actually blocks on each agent.
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { dirname, join, parse, resolve, sep } from "node:path";
+import { dirname, join, posix, resolve, win32 } from "node:path";
 import { DEFAULT_GUARD_POLICY, type GuardMode, type GuardPolicy, PolicyError, home, loadPolicy, policyPath, stateDir } from "../policy";
 import { normalizeEvent } from "./events";
 import { type GuardContext, type GuardVerdict, evaluateCommand, evaluateFileTool } from "./rules";
@@ -33,25 +33,43 @@ export interface HookDecision {
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-// realpath alone cannot handle a not-yet-created leaf or a dangling link.
-function physicalPath(path: string): string {
-  const parts = (s: string) => s.slice(parse(s).root.length).split(sep).reverse();
-  const pending = parts(path);
-  let current = parse(path).root;
+function stripWinExtended(value: string): string {
+  return value.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\(?=[A-Za-z]:[\\/])/, "");
+}
+
+/** Resolve symlinks before folding `..`, including missing leaves and dangling links. Pure when `ops` is injected. */
+export function resolvePhysicalPath(
+  path: string,
+  ops: { isLink: (p: string) => boolean; readLink: (p: string) => string },
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const isWin = platform === "win32";
+  const lib = isWin ? win32 : posix;
+  const clean = (s: string) => (isWin ? stripWinExtended(s) : s);
+  const splitParts = (s: string) => {
+    const normalized = clean(s);
+    const root = lib.parse(normalized).root;
+    return normalized.slice(root.length).split(isWin ? /[\\/]+/ : "/").reverse();
+  };
+  const start = clean(path);
+  const pending = splitParts(start);
+  let current = lib.parse(start).root;
   let links = 0;
   let steps = 0;
   while (pending.length) {
     if (++steps > 512) throw new Error("path depth limit");
     const part = pending.pop()!;
     if (!part || part === ".") continue;
-    if (part === "..") { current = dirname(current); continue; }
-    const next = join(current, part);
+    if (part === "..") { current = lib.dirname(current); continue; }
+    const next = lib.join(current, part);
     try {
-      if (lstatSync(next).isSymbolicLink()) {
+      if (ops.isLink(next)) {
         if (++links > 40) throw new Error("link depth limit");
-        const target = readlinkSync(next);
-        current = parse(target).root || current;
-        pending.push(...parts(target));
+        const target = clean(ops.readLink(next));
+        const targetRoot = lib.parse(target).root;
+        if (isWin && targetRoot === "\\" && /^[A-Za-z]:/.test(current)) current = current.slice(0, 2) + "\\";
+        else if (targetRoot) current = targetRoot;
+        pending.push(...splitParts(target));
         continue;
       }
     } catch (error) {
@@ -61,6 +79,14 @@ function physicalPath(path: string): string {
     current = next;
   }
   return current;
+}
+
+// realpath alone cannot handle a not-yet-created leaf or a dangling link.
+function physicalPath(path: string): string {
+  return resolvePhysicalPath(path, {
+    isLink: (p) => lstatSync(p).isSymbolicLink(),
+    readLink: (p) => readlinkSync(p),
+  });
 }
 
 function gitMetadata(path: string): string | undefined {

@@ -794,7 +794,15 @@ function isDangerousDeleteTarget(rawTarget: string, ctx: GuardContext): string |
   if (/(?:^|\/)\.git(?:\/|$)/.test(resolved)) return "refusing recursive deletion touching .git metadata";
 
   // Allow deleting specific subdirectories inside /tmp or /var/tmp (not /tmp itself).
-  if ((resolved.startsWith("/tmp/") || resolved.startsWith("/var/tmp/") || resolved.startsWith("/private/tmp/")) && resolved.split("/").filter(Boolean).length >= 2) {
+  if ((resolved.startsWith("/tmp/") || resolved.startsWith("/var/tmp/") || resolved.startsWith("/private/tmp/") || resolved.startsWith("/private/var/tmp/")) && resolved.split("/").filter(Boolean).length >= 2) {
+    return null;
+  }
+
+  // macOS per-user TMPDIR lives under (/private)/var/folders/<bucket>/<id>/T/; allow deleting inside a project there, not /var itself.
+  const normPrivate = (p: string) => (ctx.platform === "darwin" ? p.replace(/^\/private(?=\/(?:tmp|var)(?:\/|$))/i, "") : p);
+  const normResolved = normPrivate(resolved);
+  const normProject = normPrivate(project);
+  if (/^\/var\/folders\/[^/]+\/[^/]+\/T\/./i.test(normResolved) && isWithin(normResolved, normProject, ctx.platform) && !isSamePath(normResolved, normProject, ctx.platform)) {
     return null;
   }
 

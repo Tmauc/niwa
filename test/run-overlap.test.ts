@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { SandboxError, projectOf } from "../src/run/sandbox";
+import { SandboxError, isMaskedRoot, projectOf } from "../src/run/sandbox";
 
 const MON = resolve(import.meta.dir, "../mon");
 const folders: string[] = [];
@@ -28,7 +28,16 @@ function setup() {
 const usable = process.platform === "linux" && Bun.which("bwrap") !== null;
 
 describe("06: masked roots and TOOLS overlap", () => {
-  test("projectOf refuses masked system roots like /tmp, /mnt, /srv, and /", () => {
+  test("isMaskedRoot refuses Linux and macOS aliases of masked system roots", () => {
+    for (const root of ["/", "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/run", "/private/var/run", "/var/log", "/private/var/log", "/mnt", "/media", "/srv"]) {
+      expect(isMaskedRoot(root)).toBe(true);
+    }
+    for (const path of ["/home/user/proj", "/Users/user/proj", "/private/tmp/proj", "/tmp/proj"]) {
+      expect(isMaskedRoot(path)).toBe(false);
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("projectOf refuses masked system roots like /tmp, /mnt, /srv, and / (skipped on Windows: no POSIX roots)", () => {
     const s = setup();
     for (const root of ["/", "/tmp", "/var/tmp", "/mnt", "/srv"]) {
       expect(() => projectOf(root, s.home)).toThrow(SandboxError);

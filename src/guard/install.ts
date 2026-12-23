@@ -1,6 +1,7 @@
 // Registers and removes mon's PreToolUse guard hook in Claude Code, Codex CLI, and Antigravity
 // user settings: merges without losing existing hooks, keeps backups, stays idempotent.
 import { Database } from "bun:sqlite";
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, win32 } from "node:path";
@@ -34,6 +35,18 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 function shellQuote(arg: string, platform: NodeJS.Platform): string {
   if (platform === "win32") return `"${arg.replaceAll('"', '\\"')}"`;
   return `'${arg.replaceAll("'", "'\\''")}'`;
+}
+
+/** Argv needed to execute a registered hook handler the same way its agent does. */
+export function commandInvocation(
+  handler: { command?: unknown; args?: unknown },
+  platform: NodeJS.Platform,
+  comspec = "cmd.exe",
+): { argv: string[]; windowsVerbatimArguments?: boolean } {
+  if (Array.isArray(handler.args)) return { argv: [String(handler.command), ...handler.args.map(String)] };
+  const cmd = String(handler.command);
+  if (platform === "win32") return { argv: [comspec, "/d", "/s", "/c", `"${cmd}"`], windowsVerbatimArguments: true };
+  return { argv: ["/bin/sh", "-c", cmd] };
 }
 
 function matcherSpec(key: string, handler: Json, owns: (hook: Json) => boolean) {
@@ -80,22 +93,25 @@ function matcherSpec(key: string, handler: Json, owns: (hook: Json) => boolean) 
 export function agentConfigs(platform: NodeJS.Platform, bun: string, root: string, env: Env): AgentConfigSpec[] {
   const p = platform === "win32" ? win32 : posix;
   const h = home(env);
-  const bunfig = p.join(root, "bunfig.toml");
-  const entry = p.join(root, "src", "index.ts");
+  const normRoot = p.normalize(root);
+  const bunfig = p.join(normRoot, "bunfig.toml");
+  const entry = p.join(normRoot, "src", "index.ts");
   const claudeDir = env.CLAUDE_CONFIG_DIR || p.join(h, ".claude");
   const codexDir = env.CODEX_HOME || p.join(h, ".codex");
   const agyFile = p.join(h, ".gemini", "config", "hooks.json");
 
+  let enforced = true;
+  try { enforced = loadPolicy(policyPath(env)).guard.mode === "enforce"; } catch { /* An unreadable policy is not a wish to observe. */ }
   const claudeHandler: Json = {
     type: "command",
     command: bun,
-    args: [`--cwd=${root}`, `--config=${bunfig}`, "--no-env-file", entry, "hook", "claude"],
+    args: [`--cwd=${normRoot}`, `--config=${bunfig}`, "--no-env-file", entry, "hook", "claude"],
     timeout: HOOK_TIMEOUT_SECONDS,
-    // Claude Code >= v2.1.295: fails closed on crash, timeout, non-0/2 exit or invalid JSON.
-    onFailure: "block",
+    // Claude Code >= v2.1.295: fails closed on crash, timeout, non-0/2 exit or invalid JSON. Observing must never block.
+    ...(enforced ? { onFailure: "block" } : {}),
   };
 
-  const codexCmd = [bun, `--cwd=${root}`, `--config=${bunfig}`, "--no-env-file", entry, "hook", "codex"].map((a) => shellQuote(a, platform)).join(" ");
+  const codexCmd = [bun, `--cwd=${normRoot}`, `--config=${bunfig}`, "--no-env-file", entry, "hook", "codex"].map((a) => shellQuote(a, platform)).join(" ");
   const codexHandler: Json = {
     type: "command",
     command: codexCmd,
@@ -103,7 +119,7 @@ export function agentConfigs(platform: NodeJS.Platform, bun: string, root: strin
     statusMessage: AGY_HOOK_NAME,
   };
 
-  const agyCmd = [bun, `--cwd=${root}`, `--config=${bunfig}`, "--no-env-file", entry, "hook", "antigravity"].map((a) => shellQuote(a, platform)).join(" ");
+  const agyCmd = [bun, `--cwd=${normRoot}`, `--config=${bunfig}`, "--no-env-file", entry, "hook", "antigravity"].map((a) => shellQuote(a, platform)).join(" ");
   const agyHandler = { type: "command", command: agyCmd, timeout: HOOK_TIMEOUT_SECONDS };
   // By its shape, not by today's folder: after a move, the old registration must still be replaced or removed.
   const owns = (agent: AgentName) => (hook: Json) => {
@@ -117,7 +133,9 @@ export function agentConfigs(platform: NodeJS.Platform, bun: string, root: strin
       agent: "claude",
       label: "Claude Code",
       path: p.join(claudeDir, "settings.json"),
-      note: 'onFailure: "block" enabled (fail-closed on crash/timeout/invalid output, requires Claude Code >= v2.1.295)',
+      note: enforced
+        ? 'onFailure: "block" enabled (fail-closed on crash/timeout/invalid output, requires Claude Code >= v2.1.295)'
+        : "Observing: a crash of the hook does not block Claude Code.",
       ...matcherSpec("hooks", claudeHandler, owns("claude")),
     },
     {
@@ -194,7 +212,7 @@ function locked(env: Env, dryRun: boolean, update: () => number): number {
 function modeLine(env: Env): string {
   const file = policyPath(env);
   try {
-    return loadPolicy(file).guard.mode === "enforce" ? "✓ guard mode: enforce" : `- guard mode: observe, calls are logged and NONE is blocked. To block: {"guard": {"mode": "enforce"}} in ${file}`;
+    return loadPolicy(file).guard.mode === "enforce" ? "✓ guard mode: enforce" : `- guard mode: observe, calls are logged and NONE is blocked. To block: {"guard": {"mode": "enforce"}} in ${file}, then mon install --agents again`;
   } catch (error) {
     return `✗ ${(error as Error).message}: the guard may refuse every call until it is fixed`;
   }
@@ -372,21 +390,21 @@ export function probeAgentHooks(env: Env = process.env, root = join(import.meta.
         continue;
       }
       if (registered) anyRegistered = true;
-      // The registered command: it names a Bun and a folder that may be gone. On Windows, the same command without its shell.
-      const argv =
-        agent === "claude" && registered ? [String(registered.command), ...arr(registered.args).map(String)]
-        : registered && process.platform !== "win32" ? ["/bin/sh", "-c", String(registered.command)]
-        : [process.execPath, `--cwd=${root}`, `--config=${bunfig}`, "--no-env-file", entry, "hook", agent];
+      // Run the exact registered command so doctor catches moved folders or broken Bun paths on every OS.
+      const inv = registered
+        ? commandInvocation(registered, process.platform, env.ComSpec)
+        : { argv: [process.execPath, `--cwd=${root}`, `--config=${bunfig}`, "--no-env-file", entry, "hook", agent] };
       const invoke = (payload: unknown) => {
         try {
-          const run = Bun.spawnSync(argv, {
-            stdin: Buffer.from(JSON.stringify(payload)),
-            stdout: "pipe",
-            stderr: "pipe",
+          const run = spawnSync(inv.argv[0]!, inv.argv.slice(1), {
+            input: Buffer.from(JSON.stringify(payload)),
+            stdio: ["pipe", "pipe", "pipe"],
             env: { ...env, XDG_CONFIG_HOME: cfgHome, XDG_STATE_HOME: tempState },
             timeout: 5000,
+            windowsVerbatimArguments: inv.windowsVerbatimArguments,
           });
-          return { exit: `exit=${run.exitCode}`, json: run.exitCode === 0 ? (JSON.parse(run.stdout.toString() || "{}") as Json) : null };
+          if (run.error) return { exit: run.error.message, json: null };
+          return { exit: `exit=${run.status}`, json: run.status === 0 ? (JSON.parse(run.stdout.toString() || "{}") as Json) : null };
         } catch (error) {
           return { exit: (error as Error).message, json: null };
         }
