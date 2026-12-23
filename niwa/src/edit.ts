@@ -110,7 +110,9 @@ export function refusals(root: string, edits: Edit[], env: Env): string[] {
       const unmerged = field === 1 && fields[2] !== "0";
       return [line.slice(line.indexOf("\t") + 1), unmerged ? "unmerged" : `${fields[0]} ${fields[field]}`];
     }));
-  const head = entries(["ls-tree", "-r", "-z", "--full-tree", "HEAD"], 2);
+  // Without a commit yet, git holds nothing to give back: each file is refused, with that reason.
+  const born = git(root, ["rev-parse", "-q", "--verify", "--end-of-options", "HEAD"], env, [0, 1]).out !== "";
+  const head = born ? entries(["ls-tree", "-r", "-z", "--full-tree", "HEAD"], 2) : new Map<string, string>();
   const index = entries(["ls-files", "-s", "-z"], 1);
   const foldCase = process.platform === "win32" || process.platform === "darwin" || git(root, ["config", "--bool", "--get", "core.ignorecase"], env, [0, 1]).out === "true";
   const spelled = new Map<string, string | null>();

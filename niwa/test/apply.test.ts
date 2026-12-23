@@ -265,6 +265,10 @@ describe("refused, nothing written", () => {
     const untracked = repo(BUN);
     writeFileSync(join(untracked, "bunfig.toml"), "[install]\n");
     refused(untracked, "bunfig.toml: not tracked by git");
+    // No commit at all: refused for the same reason, never a crash.
+    const unborn = tree(tempDir(), { ...BUN, "bunfig.toml": "[install]\n" });
+    git(unborn, "init", "-q");
+    refused(unborn, "bunfig.toml: not tracked by git");
     const deleted = repo(files);
     rmSync(join(deleted, "bunfig.toml"));
     refused(deleted, "bunfig.toml: deleted, not committed");

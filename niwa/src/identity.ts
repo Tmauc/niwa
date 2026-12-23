@@ -60,10 +60,16 @@ function rootCommit(dir: string, rev: string): string | undefined {
  * What git gives no name to: the folder itself, until a first commit or a remote says better. Not skipped: an archive
  * unpacked then `git init` may hold hooks an agent runs, and nothing else would say so.
  */
-function folderIdentity(dir: string, why: string): Identity {
+export function folderIdentity(dir: string, why: string): Identity {
   const hash = createHash("sha256").update(realpathSync(dir)).digest("hex");
   return { id: `path:${hash.slice(0, 12)}`, label: `${basename(dir)} (${why} · ${hash.slice(0, 6)})` };
 }
+
+/** Whether two folders under the same remote hold the same project: clones and worktrees share their first commit, a copied address does not. */
+export const sameProject = (a: string, b: string): boolean => {
+  const root = rootCommit(a, "HEAD");
+  return root !== undefined && root === rootCommit(b, "HEAD");
+};
 
 /** origin, else the only remote, when it is a network one; else the oldest root commit; else the folder. */
 export function repoIdentity(dir: string): Identity {

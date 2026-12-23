@@ -92,7 +92,7 @@ export function check(dir: string, params: Params = DEFAULTS, env: Env = process
   if (remotes.length === 0) {
     const commits = Number(git(dir, ["rev-list", "--count", "--all"], env).out);
     out.push(finding("NO-REMOTE", commits >= params.highCommits ? "high" : "medium",
-      `no remote: this repository (${plural(commits, "commit")}) only exists on this machine. git remote add origin <url> && git push -u origin --all; if intended (sandbox), add a niwa ignore.`));
+      `no remote: this repository (${commits === 0 ? "no commit yet" : plural(commits, "commit")}) only exists on this machine. ${commits === 0 ? "git add -A && git commit, then " : ""}git remote add origin <url> && git push -u origin --all; if intended (sandbox), add a niwa ignore.`));
   } else {
     out.push(...branches(dir, remotes.includes("origin") ? "origin" : remotes[0]!, params, env, now));
   }
