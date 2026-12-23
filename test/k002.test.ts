@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULTS, check } from "../kata/K002-credentials-hygiene/check";
 import { PRIVATE_KEY, WINDOWS, git, gitEnv, repo, tempDir, tree } from "./helpers";
@@ -21,6 +21,90 @@ describe.skipIf(WINDOWS)("K002 machine scope", () => {
     expect(rules(findings)).toEqual(["SSH-PERMS .ssh", "SSH-PERMS .ssh/id_ed25519", "CRED-PERMS .netrc"]);
     expect(JSON.stringify(findings)).toContain("chmod 600 ~/.ssh/id_ed25519");
     expect(JSON.stringify(findings)).not.toContain("AAAA");
+  });
+
+  test("SSH-ROOT-KEY: a key without passphrase that opens another machine as root", () => {
+    const made = tempDir();
+    const key = (name: string, passphrase: string, type = "ed25519") => {
+      const { exitCode } = Bun.spawnSync(["ssh-keygen", "-q", "-t", type, "-N", passphrase, "-f", join(made, name), ...(type === "rsa" ? ["-m", "PEM"] : [])]);
+      expect(exitCode).toBe(0);
+      return readFileSync(join(made, name), "utf8");
+    };
+    const open = key("open", "");
+    const closed = key("closed", "secret phrase");
+    const str = (s: string | Uint8Array) => {
+      const b = Buffer.from(s);
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(b.length);
+      return Buffer.concat([len, b]);
+    };
+    const opensshKey = (cipher: string, keyType: string, pubPayload: Buffer) => {
+      const nkeys = Buffer.alloc(4);
+      nkeys.writeUInt32BE(1);
+      const pub = Buffer.concat([str(keyType), pubPayload]);
+      const blob = Buffer.concat([Buffer.from("openssh-key-v1\0"), str(cipher), str("none"), str(""), nkeys, str(pub), str(Buffer.alloc(64, 2))]);
+      // The lines around it are those of a real key made here: no key, even a false one, in this file.
+      return open.replace(/(KEY-----\n)[\s\S]*?(-----END)/, `$1${blob.toString("base64").match(/.{1,70}/g)!.join("\n")}\n$2`);
+    };
+    const rsaPem = key("id_rsa", "", "rsa");
+    const files: Record<string, string> = {
+      ".ssh/open": open,
+      ".ssh/closed": closed,
+      ".ssh/old": key("old", "secret phrase", "rsa"),
+      ".ssh/id_rsa": rsaPem,
+      ".ssh/rsa_blank": `\n\n${rsaPem}`,
+      ".ssh/rsa_crlf": rsaPem.replace(/\n/g, "\r\n"),
+      ".ssh/sk": opensshKey("none", "sk-ssh-ed25519@openssh.com", Buffer.concat([str(Buffer.alloc(32, 1)), str("ssh:")])),
+      ".ssh/ed_sk_bytes": opensshKey("none", "ssh-ed25519", str(Buffer.concat([Buffer.from("sk-"), Buffer.alloc(29, 1)]))),
+      ".ssh/weird_cipher": opensshKey("noneX", "ssh-ed25519", str(Buffer.alloc(32, 1))),
+      ".ssh/trunc": closed.replace(/-----END[\s\S]*/, ""),
+    };
+    const hosts = (config: string, extra: Record<string, string> = {}) => {
+      const all = { ...files, ...extra };
+      const dir = tree(tempDir(), { ...all, ".ssh/config": config });
+      for (const path of [".ssh", ...Object.keys(all)]) chmodSync(join(dir, path), 0o700);
+      const findings = check(dir, "machine") as { rule: string; id?: string; message: string }[];
+      expect(JSON.stringify(findings)).not.toContain("PRIVATE KEY");
+      return findings.filter((f) => f.rule === "SSH-ROOT-KEY").map((f) => `${f.rule} ${f.id} ${/\(([^)]*)\)/.exec(f.message)![1]}`);
+    };
+    expect(hosts("Host lab\n  User root\n  IdentityFile ~/.ssh/open\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/open"]);
+    expect(hosts("host=lab\n\tuser = root\n\tidentityfile \"~/.ssh/open\"\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/open"]);
+    expect(hosts("Host lab nas\n  User root\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/id_rsa", "SSH-ROOT-KEY nas ~/.ssh/id_rsa"]); // no key named: the default ones
+    expect(hosts("Host lab\n  User root\nHost *\n  IdentityFile ~/.ssh/open\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/open"]);
+    expect(hosts("Host lab\n  IdentityFile ~/.ssh/open\nHost *\n  User root\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/open"]);
+    // ssh_config precedence: negations, wildcards, duplicate Host, multi-pattern override
+    expect(hosts("Host * !lab\n  User nobody\nHost lab\n  User root\n  IdentityFile ~/.ssh/open\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/open"]);
+    expect(hosts("Host prod-1\n  IdentityFile ~/.ssh/open\nHost prod-*\n  User root\n")).toEqual(["SSH-ROOT-KEY prod-1 ~/.ssh/open"]);
+    expect(hosts("Host lab\n  IdentityFile ~/.ssh/open\nHost lab\n  User root\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/open"]);
+    expect(hosts("Host lab\n  User nobody\nHost lab nas\n  User root\n  IdentityFile ~/.ssh/open\n")).toEqual(["SSH-ROOT-KEY nas ~/.ssh/open"]);
+    // Quoted multi-patterns, inline comments, CRLF
+    expect(hosts('Host "lab" "nas"\n  User root\n  IdentityFile ~/.ssh/open\n')).toEqual(["SSH-ROOT-KEY lab ~/.ssh/open", "SSH-ROOT-KEY nas ~/.ssh/open"]);
+    expect(hosts("Host lab # comment\n  User root # admin\n  IdentityFile ~/.ssh/open # key\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/open"]);
+    expect(hosts("Host=lab #cmt\nUser=root #cmt\nIdentityFile=~/.ssh/open #cmt\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/open"]);
+    expect(hosts("Host lab\r\n  User root\r\n  IdentityFile ~/.ssh/open\r\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/open"]);
+    expect(hosts("Host lab\n  User root\n  IdentityFile %d/.ssh/open\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/open"]);
+    // Key formats: RSA PEM with leading blank lines or CRLF, regular ed25519 with "sk-" in pubkey bytes
+    expect(hosts("Host lab\n  User root\n  IdentityFile ~/.ssh/rsa_blank\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/rsa_blank"]);
+    expect(hosts("Host lab\n  User root\n  IdentityFile ~/.ssh/rsa_crlf\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/rsa_crlf"]);
+    expect(hosts("Host lab\n  User root\n  IdentityFile ~/.ssh/ed_sk_bytes\n")).toEqual(["SSH-ROOT-KEY lab ~/.ssh/ed_sk_bytes"]);
+    for (const fine of [
+      "Host lab\n  User root\n  IdentityFile ~/.ssh/closed\n  IdentityFile ~/.ssh/old\n", // passphrase, both formats
+      "Host lab\n  User me\n  IdentityFile ~/.ssh/open\nHost *\n  User root\n", // the first User wins
+      "Host lab\n  IdentityFile ~/.ssh/open\nHost * !lab\n  User root\n", // negated pattern excludes lab
+      "Host * !*.local\n  User root\nHost box.local\n  IdentityFile ~/.ssh/open\n",
+      "Host lab !lab\n  User root\n  IdentityFile ~/.ssh/open\n",
+      "Host prod-*\n  User nobody\nHost prod-1\n  User root\n  IdentityFile ~/.ssh/open\n",
+      "Host lab-?\n  User nobody\nHost lab-1\n  User root\n  IdentityFile ~/.ssh/open\n",
+      "Host lab\n  User nobody\nHost lab\n  User root\n  IdentityFile ~/.ssh/open\n",
+      "Host lab\n  User root\n  IdentityFile ~/.ssh/sk\n",
+      "Host lab\n  User root\n  IdentityFile ~/.ssh/weird_cipher\n",
+      "Host lab\n  User root\n  IdentityFile ~/.ssh/trunc\n",
+      "Host lab\n  User root\n  IdentityFile none\n",
+      "Host lab\n  User root\n  IdentityFile ~/.ssh/absent\n",
+      "Host lab\n  # User root\n  IdentityFile ~/.ssh/open\nMatch host x\n  User root\n",
+      "",
+    ])
+      expect(hosts(fine)).toEqual([]);
   });
 
   test("owner-only permissions: nothing", () => {

@@ -22,6 +22,7 @@ import { type CheckResult, type Finding, runCheck } from "../../src/run";
 import type { Params } from "./check";
 
 export const BY_HAND: Record<string, string> = {
+  "SSH-ROOT-KEY": "protect the key with a passphrase, log in with fewer rights, or restrict it on the other machine",
   "GIT-URL-TOKEN": "revoke the credential, remove it from .git/config, and use a credential manager (gh auth setup-git, git-credential-manager, osxkeychain)",
   "NPMRC-TOKEN": "revoke the token and replace it with ${NPM_TOKEN} (or remove credentials from the registry URL)",
   "ENV-TRACKED": "remove it from git tracking (git rm --cached), add it to .gitignore, and revoke any leaked secrets",

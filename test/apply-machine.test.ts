@@ -121,6 +121,9 @@ describe.skipIf(WINDOWS)("K002 apply (temporary HOME only, real chmod)", () => {
     const dir = repo({ ".env": "API=1\n", ".npmrc": "//registry.npmjs.org/:_authToken=npm_abcdefghijkl\n" }, "https://me:s3cr3tpass@github.com/acme/app.git");
     git(dir, "config", "user.email", "wrong@example.org");
     const conf = { kata: { K002: { identities: [{ path: dir, email: "right@example.org" }] } } };
+    tree(home, { ".ssh/id_ed25519": PRIVATE_KEY, ".ssh/config": "Host lab\n  User root\n" });
+    chmodSync(join(home, ".ssh"), 0o700);
+    chmodSync(join(home, ".ssh/id_ed25519"), 0o600);
     const out = applyK002(home, ["--repo", dir, "--write"], conf);
     expect(out.code).toBe(0);
     expect(mode(join(home, ".netrc"))).toBe(0o600);
