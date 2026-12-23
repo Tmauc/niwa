@@ -1,0 +1,32 @@
+# Tests across the three operating systems.
+# Integration tests that invoke the real niwa CLI are skipped with skipIf(!HAS_NIWA) when
+# TEIRE_TEST_NIWA is unset and niwa is not on PATH; pure unit and sandbox tests still run.
+name: Systems
+on:
+  push:
+    branches: [main, "try/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: systems-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun x tsc --noEmit
+      - run: bun test --timeout 60000

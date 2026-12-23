@@ -1,0 +1,12 @@
+{
+  "name": "teire",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.3.10",
+  "devEngines": { "packageManager": { "name": "bun", "version": "1.3.10", "onFail": "error" } },
+  "engines": { "bun": "1.3.10" },
+  "bin": { "teire": "./teire" },
+  "scripts": { "typecheck": "tsc --noEmit", "test": "bun test", "check": "bun run typecheck && bun test" },
+  "devDependencies": { "@types/bun": "1.3.14", "typescript": "5.9.3" }
+}
