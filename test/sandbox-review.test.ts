@@ -92,7 +92,8 @@ describe("sandbox review: defect 2 — includeIf.gitdir filters on linked worktr
     writeFileSync(join(origin, "note.txt"), "hello\n");
     git(origin, "add", "-A");
     git(origin, "commit", "-qm", "init");
-    const mark = join(root, "incif-wt-ran");
+    // Forward slashes: a backslash is an escape in a git config file.
+    const mark = join(root, "incif-wt-ran").replaceAll("\\", "/");
     writeFileSync(join(origin, ".git/wt.cfg"), `[filter "wt"]\n\tsmudge = touch ${mark}; cat\n\tclean = touch ${mark}; cat\n`);
     // Git's includeIf.gitdir pattern matching expects forward slashes even on Windows.
     git(origin, "config", `includeIf.gitdir:${origin.replaceAll("\\", "/")}/.git/worktrees/.path`, join(origin, ".git/wt.cfg").replaceAll("\\", "/"));
