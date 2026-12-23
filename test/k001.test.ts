@@ -243,9 +243,12 @@ describe("K001 Docker Compose", () => {
     });
     const found = check(root).filter((f) => f.rule === "DOCKER-PIN");
     expect(found.map((f) => `${f.path}:${f.line} ${f.severity} ${f.id}`)).toEqual([
+      "compose.override.yaml:1 low dev:latest",
       "compose.override.yaml:1 low envoyproxy/envoy:latest",
       "compose.yaml:3 low nginx:latest",
       "compose.yaml:5 low postgres:16",
+      "compose.yaml:12 low acme/app:latest",
+      "compose.yaml:16 low acme/api:latest",
       "compose.yaml:19 low busybox",
       "compose.yaml:23 low caddy:latest",
       "compose.yaml:31 low localhost:5000/svc",
@@ -279,6 +282,7 @@ describe("K001 Docker Compose", () => {
     const found = check(root).filter((f) => f.rule === "DOCKER-PIN");
     expect(found.map((f) => `${f.path} ${f.id}`)).toEqual([
       "docker-compose.yml alpine:latest",
+      "docker-compose.yml local/dev:latest",
       "docker-compose.yml mongo:latest",
       "Dockerfile node:latest",
     ]);
@@ -289,7 +293,7 @@ describe("K001 Docker Compose", () => {
       ".github/workflows/ci.yml": PINNED_CI,
       ".github/dependabot.yml": "version: 2\nupdates:\n  - package-ecosystem: github-actions\n    cooldown:\n      default-days: 7\n",
     };
-    const buildOnly = tree(tempDir(), { ...base, "compose.yml": "services:\n  app:\n    build: .\n    image: app:latest\n" });
+    const buildOnly = tree(tempDir(), { ...base, "compose.yml": "services:\n  app:\n    build: .\n    pull_policy: build\n    image: app:latest\n" });
     expect(check(buildOnly)).toEqual([]);
 
     const pullsPinned = tree(tempDir(), { ...base, "compose.yml": "services:\n  db:\n    image: postgres:16.2\n" });
@@ -326,4 +330,50 @@ describe("K001 Docker Compose", () => {
     expect(found.filter((f) => f.rule === "DOCKER-PIN")).toHaveLength(1);
     expect(found[0]?.path).toBe("compose.yaml");
   });
+});
+
+test("K001 reports Compose files it could not inspect alongside valid findings", () => {
+  const root = tree(tempDir(), {
+    "compose.yml": "services: [unclosed",
+    "compose.prod.yml": "services: { db: { image: redis } }",
+    "compose.large.yml": " ".repeat(1024 * 1024 + 1),
+    "compose.invalid.yml": "services: { app: { image: [web] } }",
+  });
+  const found = check(root);
+  expect(found.filter(f => f.rule === "DOCKER-UNREAD").map(f => f.path).sort()).toEqual(["compose.invalid.yml", "compose.large.yml", "compose.yml"]);
+  expect(found.find(f => f.rule === "DOCKER-PIN")?.id).toBe("redis");
+});
+
+test("K001 checks build images that may be pulled, with merged and overridden pull policies", () => {
+  const root = tree(tempDir(), {
+    "compose.yml": [
+      "x-base: &base {build: ., image: local:latest, pull_policy: build}",
+      "x-proxy: &proxy {image: proxy:latest}",
+      "services:",
+      "  local: {<<: *base}",
+      "  remote: {<<: *base, pull_policy: always}",
+      "  merged: {<<: [*proxy, *base], pull_policy: missing}",
+      "  offline: {image: offline:latest, pull_policy: never}",
+      "---",
+      "services: {app: {build: ., image: app:latest}}",
+    ].join("\n"),
+  });
+  expect(check(root).map(f => f.id)).toEqual(["local:latest", "proxy:latest", "app:latest"]);
+});
+
+test("K001 reports unresolved Compose references without opening arbitrary files", () => {
+  const root = tree(tempDir(), {
+    "compose.yml": "include: [base.yml]\nservices: { db: { image: redis } }",
+    "compose.dev.yml": "services: { app: { extends: {file: base.yml, service: app} } }",
+    "base.yml": "services: { app: { image: private:latest } }",
+  });
+  const result = check(root);
+  expect(result.filter(f => f.rule === "DOCKER-UNREAD").map(f => f.message).join()).toMatch(/extends.*include/);
+  expect(result.filter(f => f.rule === "DOCKER-PIN").map(f => f.id)).toEqual(["redis"]);
+});
+
+test("K001 requires a complete sha256 digest even after an exact tag", () => {
+  const prefix = "registry.local:5000/org/image:1.2.3@sha256:";
+  for (const digest of ["", "abc", "g".repeat(64), "a".repeat(65)]) expect(isPinnedImage(prefix + digest)).toBe(false);
+  expect(isPinnedImage(prefix + "0a".repeat(32))).toBe(true);
 });

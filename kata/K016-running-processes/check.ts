@@ -158,7 +158,7 @@ function collectMac(env: Env, home: string): ProcessSnapshot {
 /** Read-only Windows PowerShell CIM query, without administrator rights. */
 export const WIN_SCRIPT = `$o = [ordered]@{ processes = $null; lost = [ordered]@{} }
 function miss($k) { $o.lost[$k] = 1 + [int]$o.lost[$k] }
-$o.processes = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ForEach-Object { try { [ordered]@{ pid = [long]$_.ProcessId; ppid = [long]$_.ParentProcessId; name = [string]$_.Name; exe = [string]$_.ExecutablePath; cmd = [string]$_.CommandLine } } catch { miss 'processes' } })
+$o.processes = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ForEach-Object { try { if ($null -eq $_.ProcessId) { miss 'processes'; return }; [ordered]@{ pid = [long]$_.ProcessId; ppid = [long]$_.ParentProcessId; name = [string]$_.Name; exe = [string]$_.ExecutablePath; cmd = [string]$_.CommandLine } } catch { miss 'processes' } })
 $o | ConvertTo-Json -Depth 4 -Compress`;
 
 function collectWindows(env: Env, home: string): ProcessSnapshot | undefined {

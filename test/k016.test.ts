@@ -475,3 +475,8 @@ describe("K016 unread visibility, deduplication, bounds, and Linux /proc integra
     expect(out[0]!.message).toContain("2 process(es) unreadable");
   });
 });
+
+test("K016 missing Windows process ids are unreadable, not idle processes", () => {
+  expect(parseWinProcesses([{ ProcessId: null }, { pid: -1 }, { pid: 0 }])).toEqual({ processes: [], unread: 2 });
+  expect(WIN_SCRIPT).toContain("if ($null -eq $_.ProcessId) { miss 'processes'; return }");
+});

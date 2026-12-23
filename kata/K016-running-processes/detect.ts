@@ -185,9 +185,9 @@ export function parseWinProcesses(output: unknown): { processes: ProcessInfo[]; 
       continue;
     }
     const r = row as Record<string, unknown>;
-    const pid = typeof r.pid === "number" ? r.pid : Number(r.ProcessId);
+    const pid = typeof r.pid === "number" ? r.pid : Number(r.ProcessId ?? NaN);
     const ppid = typeof r.ppid === "number" ? r.ppid : Number(r.ParentProcessId ?? 0);
-    if (!Number.isFinite(pid)) {
+    if (!Number.isInteger(pid) || pid < 0 || pid > 0xffffffff) {
       unread++;
       continue;
     }

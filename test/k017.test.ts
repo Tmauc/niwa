@@ -1027,3 +1027,18 @@ describe("K017 through niwa CLI", () => {
     expect(parsedIgnored.ignored.length).toBe(4);
   });
 });
+
+test("K017 distinguishes requested permissions from verified grants and updates", () => {
+  const home = tree(tempDir(), {
+    ".config/google-chrome/Default/Preferences": JSON.stringify({
+      extensions: { settings: { ext: { location: 1, state: 1, from_webstore: false, path: "ext/1" } } },
+    }),
+    ".config/google-chrome/Default/Extensions/ext/1/manifest.json": JSON.stringify({
+      manifest_version: 3, permissions: ["cookies"], host_permissions: ["https://*/*"],
+    }),
+  });
+  const result = findingsOf(check(home, {}, "linux"));
+  expect(result.find(f => f.rule === "EXT-BROAD-ACCESS")?.message).toContain("requests");
+  expect(result.find(f => f.rule === "EXT-SIDELOADED")?.message).not.toContain("bypassing");
+  expect(result.map(f => f.severity)).toEqual(["medium", "medium"]);
+});

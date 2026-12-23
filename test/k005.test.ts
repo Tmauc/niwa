@@ -169,3 +169,7 @@ describe("K005 os-baseline", () => {
     expect(withLoss[1]!.message).toContain("2 item(s)");
   });
 });
+
+test("K005 counts inaccessible listener owners while retaining the listening port", () => {
+  expect(WIN_SCRIPT).toMatch(/Get-Process -Id \$_\.OwningProcess -ErrorAction Stop.*catch \{ miss 'listeners'; \$null \}/);
+});

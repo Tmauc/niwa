@@ -354,7 +354,7 @@ function broadAccessFinding(browser: BrowserId, profileRel: string, extId: strin
   return finding(
     "EXT-BROAD-ACCESS",
     "medium",
-    `${browser} extension ${label} is enabled with access to all sites and can ${canDo} (${permNames}). Password managers and ad blockers legitimately need these rights; if you trust it, add an ignore for id "${fid}", otherwise disable or remove it.`,
+    `${browser} extension ${label} requests broad site access and permissions to ${canDo} (${permNames}). Check granted access in the browser. Password managers and ad blockers legitimately need these rights; if you trust it, add an ignore for id "${fid}", otherwise disable or remove it.`,
     profileRel,
     fid,
   );
@@ -366,7 +366,7 @@ function sideloadedFinding(browser: BrowserId, profileRel: string, extId: string
   return finding(
     "EXT-SIDELOADED",
     "medium",
-    `${browser} extension ${label} is ${why}${why === FROM_STORE ? "" : ", bypassing normal store review and automatic updates"}. Confirm you installed and trust it, or remove it (ignore id "${fid}" to accept).`,
+    `${browser} extension ${label} is ${why}. Check the update source and confirm you installed and trust it, or remove it (ignore id "${fid}" to accept).`,
     profileRel,
     fid,
   );
@@ -391,7 +391,7 @@ function unsupportedManifestFinding(browser: BrowserId, profileRel: string, extI
   return finding(
     "EXT-UNSUPPORTED-MV2",
     "low",
-    `${browser} extension ${label} uses Manifest V${mv}, which is too old to be supported by ${browser} and may stop receiving security updates. Replace it with a Manifest V3 version or remove it (ignore id "${fid}" to accept).`,
+    `${browser} extension ${label} uses Manifest V${mv}, below the version recommended for ${browser}. Check browser support and security updates. Replace it with a Manifest V3 version or remove it (ignore id "${fid}" to accept).`,
     profileRel,
     fid,
   );

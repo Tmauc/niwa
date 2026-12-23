@@ -855,7 +855,7 @@ try {
       $bad = $ev | Where-Object { $_.Id -ge 200 -and $_.Id -le 205 } | Select-Object -First 1
       if ($ok) { $fh.lastBackup = $ok.TimeCreated.ToUniversalTime().ToString('o') }
       if ($bad -and (-not $ok -or $bad.TimeCreated -gt $ok.TimeCreated)) { $fh.lastFailed = $true }
-    } catch {}
+    } catch { miss 'file-history-events' }
     $o.fileHistory = $fh
   } else {
     $o.fileHistory = [ordered]@{ configured = $false; enabled = $null; targetPath = $null; lastBackup = $null; lastFailed = $null; unread = $false }
@@ -886,7 +886,7 @@ try {
     try {
       $t = $_
       $info = $null
-      try { $info = Get-ScheduledTaskInfo -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop } catch {}
+      try { $info = Get-ScheduledTaskInfo -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop } catch { miss 'task-info' }
       $cmd = @($t.Actions | ForEach-Object { try { if ($_.Execute) { ('"' + ([string]$_.Execute).Trim('"') + '" ' + $_.Arguments).Trim() } } catch { miss 'task-actions' } }) -join '; '
       $lastRun = try { if ($info -and $info.LastRunTime) { ([datetime]$info.LastRunTime).ToUniversalTime().ToString('o') } else { $null } } catch { miss 'task-times'; $null }
       $lastRes = try { if ($info -and $null -ne $info.LastTaskResult) { [long]$info.LastTaskResult } else { $null } } catch { miss 'task-results'; $null }
@@ -897,7 +897,7 @@ try {
 try {
   $kp = Join-Path $env:APPDATA 'kopia\\repository.config'
   if (Test-Path -LiteralPath $kp) { $o.kopiaConfig = [IO.File]::ReadAllText($kp) }
-} catch {}
+} catch { miss 'kopia' }
 try {
   $rc = Join-Path $env:LOCALAPPDATA 'restic'
   if (Test-Path -LiteralPath $rc) {
@@ -908,7 +908,7 @@ try {
       } catch { miss 'restic-cache' }
     })
   }
-} catch {}
+} catch { miss 'restic-cache' }
 $o | ConvertTo-Json -Depth 4 -Compress`;
 
 const sameWinDrive = (path: string | undefined | null, sysDrive: string | undefined | null) => {

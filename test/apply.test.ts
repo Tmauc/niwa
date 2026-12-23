@@ -104,7 +104,7 @@ describe("each fixable rule: check, apply --write, check", () => {
     fixes(files, "DEPS-BOT", {
       ".github/dependabot.yml":
         "version: 2\nupdates:\n  - package-ecosystem: docker\n    directories:\n      - /\n      - /app\n    schedule:\n      interval: weekly\n    cooldown:\n      default-days: 7\n" +
-        "  - package-ecosystem: docker-compose\n    directories:\n      - /\n      - /infra\n    schedule:\n      interval: weekly\n    cooldown:\n      default-days: 7\n" +
+        "  - package-ecosystem: docker-compose\n    directories:\n      - /\n      - /dev\n      - /infra\n    schedule:\n      interval: weekly\n    cooldown:\n      default-days: 7\n" +
         "  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly\n    cooldown:\n      default-days: 7\n",
     });
     const bot = `${dependabot(entry("npm"))}    # groups: later\n\n# registries we use\nregistries: {}\n`;

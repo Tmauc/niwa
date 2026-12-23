@@ -377,6 +377,7 @@ export const BY_HAND: Record<string, string> = {
   "PY-PIN": "pin every line in requirements*.txt with == (or migrate to pyproject.toml + uv.lock)",
   "PY-UV": 'set required-version = ">=0.9.17" after checking local machines and CI: older uv ignores relative exclude-newer',
   "DOCKER-PIP": "pin versions with ==/--require-hashes, or install with uv sync --locked",
+  "DOCKER-UNREAD": "review the Compose file and check uninspected images by hand",
   "DOCKER-PIN": "pin image to an exact version tag (or tag@sha256:digest) >= 7 days old; when replacing a floating tag, prefer the exact tag with the same digest",
   "DOCKER-NPM": "replace npm in the Dockerfile with pnpm install --frozen-lockfile or bun install --frozen-lockfile",
   "CI-PIN": "pin to a 40-char commit SHA (# vX.Y.Z) of a release >= 7 days old: list releases with gh api repos/<o>/<r>/releases, then gh api repos/<o>/<r>/commits/<tag> --jq .sha",

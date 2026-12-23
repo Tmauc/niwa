@@ -497,13 +497,13 @@ export const WIN_SCRIPT = `$o = [ordered]@{ run = $null; startup = $null; tasks 
 function miss($k) { $o.lost[$k] = 1 + [int]$o.lost[$k] }
 try {
   $items = @(foreach ($k in 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion', 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion', 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion') {
-    foreach ($n in 'Run', 'RunOnce') { try { $i = Get-Item "$k\\$n" -ErrorAction SilentlyContinue; if ($i) { foreach ($v in $i.GetValueNames()) { if ($v) { try { [ordered]@{ key = "$k\\$n"; name = $v; command = [string]$i.GetValue($v, '', 'DoNotExpandEnvironmentNames') } } catch { miss 'run'; [ordered]@{ key = "$k\\$n"; name = $v; command = '' } } } } } } catch { miss 'run' } }
+    foreach ($n in 'Run', 'RunOnce') { try { $i = Get-Item "$k\\$n" -ErrorAction Stop; if ($i) { foreach ($v in $i.GetValueNames()) { if ($v) { try { [ordered]@{ key = "$k\\$n"; name = $v; command = [string]$i.GetValue($v, '', 'DoNotExpandEnvironmentNames') } } catch { miss 'run'; [ordered]@{ key = "$k\\$n"; name = $v; command = '' } } } } } } catch [System.Management.Automation.ItemNotFoundException] {} catch { miss 'run' } }
   })
   foreach ($k in 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run', 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run') {
-    try { $i = Get-Item $k -ErrorAction SilentlyContinue; if ($i) { foreach ($v in $i.GetValueNames()) { if ($v) { try { $items += [ordered]@{ key = $k; name = $v; command = [string]$i.GetValue($v, '', 'DoNotExpandEnvironmentNames') } } catch { miss 'run'; $items += [ordered]@{ key = $k; name = $v; command = '' } } } } } } catch { miss 'run' }
+    try { $i = Get-Item $k -ErrorAction Stop; if ($i) { foreach ($v in $i.GetValueNames()) { if ($v) { try { $items += [ordered]@{ key = $k; name = $v; command = [string]$i.GetValue($v, '', 'DoNotExpandEnvironmentNames') } } catch { miss 'run'; $items += [ordered]@{ key = $k; name = $v; command = '' } } } } } } catch [System.Management.Automation.ItemNotFoundException] {} catch { miss 'run' }
   }
   foreach ($pair in @(@('HKCU:\\Environment', 'UserInitMprLogonScript'), @('HKCU:\\Software\\Microsoft\\Command Processor', 'AutoRun'), @('HKLM:\\SOFTWARE\\Microsoft\\Command Processor', 'AutoRun'))) {
-    try { $i = Get-Item $pair[0] -ErrorAction SilentlyContinue; if ($i) { $val = [string]$i.GetValue($pair[1], '', 'DoNotExpandEnvironmentNames'); if ($val) { $items += [ordered]@{ key = $pair[0]; name = $pair[1]; command = $val } } } } catch { miss 'run' }
+    try { $i = Get-Item $pair[0] -ErrorAction Stop; if ($i) { $val = [string]$i.GetValue($pair[1], '', 'DoNotExpandEnvironmentNames'); if ($val) { $items += [ordered]@{ key = $pair[0]; name = $pair[1]; command = $val } } } } catch [System.Management.Automation.ItemNotFoundException] {} catch { miss 'run' }
   }
   $o.run = $items
 } catch {}
