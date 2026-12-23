@@ -1,5 +1,5 @@
 // The collection: lockfiles, then advisories and registries for the public packages, then the facts.
-import { version } from "../package.json";
+import { version } from "../../package.json";
 import { scopeOf } from "./changes";
 import { type Config, matcher } from "./config";
 import { editorExtensions } from "./editors";

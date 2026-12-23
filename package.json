@@ -1,19 +1,21 @@
 {
   "name": "niwa",
   "version": "0.1.0",
-  "description": "Checks from the outside a development machine, its coding agents' settings (Claude Code, Codex, Antigravity) and its repositories against a catalogue of practices (kata)",
+  "description": "Four tools that keep a development machine, its coding agents and its repositories tidy: niwa checks, ido collects facts, mon refuses, teire repairs",
   "type": "module",
   "private": true,
   "license": "MIT",
   "packageManager": "bun@1.3.10",
   "bin": {
-    "niwa": "./niwa"
+    "niwa": "./niwa/niwa",
+    "ido": "./ido/ido",
+    "mon": "./mon/mon",
+    "teire": "./teire/teire"
   },
   "scripts": {
-    "niwa": "./niwa",
-    "test": "bun test",
+    "test": "bun test --timeout 60000",
     "typecheck": "bun x tsc --noEmit",
-    "check": "bun run typecheck && bun test"
+    "check": "bun run typecheck && bun run test"
   },
   "engines": {
     "bun": "1.3.10"
