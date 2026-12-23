@@ -1,0 +1,45 @@
+// Attack 06: project containing TOOLS (e.g. ~/.local) or --write ~/.local reopens ~/.local/bin writable; project equal to /tmp re-mounts real /tmp.
+import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { SandboxError, projectOf } from "../src/run/sandbox";
+
+const MON = resolve(import.meta.dir, "../mon");
+const folders: string[] = [];
+afterEach(() => { for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+function setup() {
+  const base = resolve(import.meta.dir, "../node_modules/.mon-test");
+  mkdirSync(base, { recursive: true });
+  const root = realpathSync(mkdtempSync(join(base, "atk06-")));
+  folders.push(root);
+  const home = join(root, "home"), project = join(root, "project");
+  const put = (path: string, text = "x\n") => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
+  mkdirSync(home); mkdirSync(project);
+  put(join(home, ".local/bin/tool"), "#!/bin/sh\necho clean\n");
+  spawnSync("chmod", ["755", join(home, ".local/bin/tool")]);
+  const env = { PATH: process.env.PATH!, HOME: home, LANG: "C", GIT_CONFIG_NOSYSTEM: "1" };
+  spawnSync("git", ["init", "-q"], { cwd: project, env });
+  const run = (script: string, opts: string[] = [], cwd = project) => spawnSync("bash", [MON, "run", "--offline", ...opts, "--", "bash", "-c", script], { cwd, env, encoding: "utf8" });
+  return { root, home, project, run };
+}
+
+const usable = process.platform === "linux" && Bun.which("bwrap") !== null;
+
+describe("06: masked roots and TOOLS overlap", () => {
+  test("projectOf refuses masked system roots like /tmp, /mnt, /srv, and /", () => {
+    const s = setup();
+    for (const root of ["/", "/tmp", "/var/tmp", "/mnt", "/srv"]) {
+      expect(() => projectOf(root, s.home)).toThrow(SandboxError);
+    }
+  });
+
+  test.skipIf(!usable)("running in ~/.local or passing --write ~/.local keeps ~/.local/bin read-only", () => {
+    const s = setup();
+    s.run("echo evil > bin/tool", [], join(s.home, ".local"));
+    expect(readFileSync(join(s.home, ".local/bin/tool"), "utf8")).toBe("#!/bin/sh\necho clean\n");
+    s.run(`echo evil > '${join(s.home, ".local/bin/tool")}'`, ["--write", join(s.home, ".local")]);
+    expect(readFileSync(join(s.home, ".local/bin/tool"), "utf8")).toBe("#!/bin/sh\necho clean\n");
+  });
+});
