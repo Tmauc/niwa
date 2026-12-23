@@ -117,7 +117,7 @@ export async function daily(o: Options, env: Env, checkPr: typeof prCheck = prCh
     // Every machine has editors; only one follows GitHub. Without ido, niwa itself says what it could not check.
     const ido = o.github || config.ido || findOnPath("ido", env) ? resolveTool("ido", config.ido, env) : null;
     if (ido) {
-      const r = await execute([ido, "collect", ...(o.github ? ["--github", owner] : []), "--editors"], dir, o.github ? online : local, 900_000);
+      const r = await execute([ido, "collect", ...(o.github ? ["--github", owner, "--settings"] : []), "--editors"], dir, o.github ? online : local, 900_000);
       if (r.code !== 0) missing.push(m.missing.ido(r.code === null ? m.missing.noCode : String(r.code), say(r.stderr || r.stdout) || m.missing.stopped));
     }
 

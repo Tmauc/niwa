@@ -4,7 +4,7 @@
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { loadConfig, loadOptionalConfig, resolveTool } from "./config";
+import { commitIdentity, loadConfig, loadOptionalConfig, resolveTool } from "./config";
 import { setKey } from "./edit";
 import { branchOf, compareLockfiles, declaredParentsOf, dict, LOCKFILES, parentsOf, parseLockfile, sameProject, versionsOf, type LockfileChange, type LockGraph, type PackageManager } from "./lockfile";
 import { createSandbox, githubAuthEnv, planCommands, type PrStep, type Sandbox } from "./pr";
@@ -590,7 +590,8 @@ export async function bump(options: BumpOptions, env: Env = process.env, interna
   mkdirSync(dirname(options.out), { recursive: true, mode: 0o700 });
   const parent = realpathSync(mkdtempSync(join(tmpdir(), "teire-bump-")));
   const baseTree = join(parent, "base"), tree = join(parent, "candidate");
-  const gitEnv = safeGitEnv(env), identity = ["-c", "user.name=teire bump", "-c", "user.email=teire@localhost"];
+  const gitEnv = safeGitEnv(env);
+  let identity = commitIdentity(null, "bump");
   let origin = "", clone: string | undefined, gitOptions: string[] = [];
   const sandboxes: Sandbox[] = [];
   const runGit = async (opts: string[], args: string[], cwd = origin, e = gitEnv) => {
@@ -604,6 +605,7 @@ export async function bump(options: BumpOptions, env: Env = process.env, interna
     if (!options.origin === !options.repo) throw new Error("bump needs exactly one of --origin or --repo");
     if (options.major !== undefined && !isSafePackageName(options.major)) throw new Error("--major must be a valid package name");
     const teireConfig = options.repo ? loadConfig(env).config : loadOptionalConfig(env).config;
+    identity = commitIdentity(teireConfig, "bump");
     const tools = {
       niwa: resolveTool("niwa", teireConfig?.niwa, env),
       ido: resolveTool("ido", teireConfig?.ido, env),

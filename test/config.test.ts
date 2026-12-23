@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { configPath, loadConfig, loadOptionalConfig, parseConfig, resolveTool, validateOwner } from "../src/config";
+import { commitIdentity, configPath, loadConfig, loadOptionalConfig, parseConfig, resolveTool, validateOwner } from "../src/config";
 import { ownerRepo, renderApprovalCommand } from "../src/ship";
 
 const dirs: string[] = [];
@@ -12,6 +12,15 @@ const tempDir = () => { const d = mkdtempSync(join(tmpdir(), "teire-cfg-")); dir
 describe("config validation", () => {
   test("accepts minimal config with owner and defaults lang to en", () => {
     expect(parseConfig({ owner: "octocat" })).toEqual({ owner: "octocat", lang: "en" });
+  });
+
+  test("commitAuthor signs the commits, and nothing in it can become another git option", () => {
+    const signed = parseConfig({ owner: "octocat", commitAuthor: "Mona Lisa <1+octocat@users.noreply.github.com>" });
+    expect(commitIdentity(signed, "bump")).toEqual(["-c", "user.name=Mona Lisa", "-c", "user.email=1+octocat@users.noreply.github.com"]);
+    expect(commitIdentity(parseConfig({ owner: "octocat" }), "bump")).toEqual(["-c", "user.name=teire bump", "-c", "user.email=teire@localhost"]);
+    for (const bad of ["Mona", "Mona <a>", "<a@b.c>", " Mona <a@b.c>", "Mo\nna <a@b.c>", "Mona <a@b.c> x", "Mona <a b@c.d>", 3, ""]) {
+      expect(() => parseConfig({ owner: "octocat", commitAuthor: bad })).toThrow("commitAuthor");
+    }
   });
 
   test("accepts all documented keys", () => {

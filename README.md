@@ -56,6 +56,7 @@ Unknown keys are rejected. `teire` never creates or edits this file and never re
 | `niwa` | No | Absolute path (or `~/...`, no `.` or `..` segments) to the `niwa` launcher. Falls back to `niwa` on `PATH`. |
 | `ido` | No | Absolute path (or `~/...`, no `.` or `..` segments) to the `ido` launcher. Falls back to `ido` on `PATH`. |
 | `approvalCommand` | No | Non-empty argv array (executed without a shell) that prints approval events as JSON for `teire ship`. `{item}` is replaced with the numeric item ID; if omitted, the ID is appended. Without it, `ship` refuses to push. |
+| `commitAuthor` | No | `"Name <email>"` written on the commits of `fix` and `bump` (default `teire <teire@localhost>`). Use an address of your GitHub account, `<id>+<login>@users.noreply.github.com` for instance: Vercel blocks the deployment of a commit whose author GitHub does not know. |
 | `lang` | No | Language for reader-facing texts (daily summaries and PR descriptions): `"en"` (default) or `"fr"`. |
 
 ### Expected JSON for `approvalCommand`
@@ -121,7 +122,7 @@ Re-verify the lot, read approval events via `approvalCommand`, require an owner 
 ```
 
 ### `daily`
-Run `niwa check --save`, generate JSON and HTML reports, build key files for mechanical fixes, and (with `--github`) run `ido collect` and test open Dependabot PRs once per commit. Prints a summary in `config.lang` (or full JSON with `--json`).
+Run `niwa check --save`, generate JSON and HTML reports, build key files for mechanical fixes, and (with `--github`) run `ido collect --settings` and test open Dependabot PRs once per commit. Prints a summary in `config.lang` (or full JSON with `--json`).
 
 ```sh
 GH_TOKEN=<read-only-token> ./teire daily --github --max-prs 10

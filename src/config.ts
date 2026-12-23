@@ -20,13 +20,15 @@ export interface Config {
    * `{item}` in any element is replaced with the numeric item id; otherwise the id is appended.
    */
   approvalCommand?: string[];
+  /** Optional author of the commits teire makes, "Name <email>": hosts such as Vercel refuse one that GitHub ties to no account. */
+  commitAuthor?: { name: string; email: string };
   /** Language of reader-facing texts (daily summary and PR descriptions); defaults to "en". */
   lang: Lang;
 }
 
 export class ConfigError extends Error {}
 
-const ALLOWED_KEYS = ["owner", "niwa", "ido", "approvalCommand", "lang"] as const;
+const ALLOWED_KEYS = ["owner", "niwa", "ido", "approvalCommand", "commitAuthor", "lang"] as const;
 const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 const LANGUAGES: readonly Lang[] = ["en", "fr"];
 
@@ -124,8 +126,17 @@ export function parseConfig(raw: unknown, env: Env = process.env, platform: Node
       return arg;
     });
   }
+  if (raw.commitAuthor !== undefined) {
+    const m = typeof raw.commitAuthor === "string" ? /^([^<>\x00-\x1f\x7f]{1,100}) <([^<>\s@]{1,64}@[^<>\s@]{1,190})>$/.exec(raw.commitAuthor) : null;
+    if (!m || m[1] !== m[1]!.trim()) return fail("commitAuthor", '"Name <email>" expected');
+    config.commitAuthor = { name: m[1]!, email: m[2]! };
+  }
   return config;
 }
+
+/** Git options that sign teire's commits: the author of the config, else teire itself. */
+export const commitIdentity = (config: Config | null | undefined, what: string): string[] =>
+  ["-c", `user.name=${config?.commitAuthor?.name ?? `teire ${what}`}`, "-c", `user.email=${config?.commitAuthor?.email ?? "teire@localhost"}`];
 
 function readConfigFile(path: string, env: Env): Config {
   let raw: unknown;

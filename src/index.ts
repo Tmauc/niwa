@@ -17,7 +17,7 @@ The candidate must be committed and clean. A pre-worker --config is required for
 K004 requires a separate origin-only workflow.
 
 Config: $TEIRE_CONFIG or $XDG_CONFIG_HOME/teire/config.json (~/.config/teire/config.json).
-Required key: "owner" (GitHub account). Optional: "niwa", "ido", "approvalCommand", "lang" ("en" | "fr").
+Required key: "owner" (GitHub account). Optional: "niwa", "ido", "approvalCommand", "commitAuthor", "lang" ("en" | "fr").
 
 Lots (state in $XDG_STATE_HOME/teire/item-<n>, inputs frozen before the worker starts):
   teire prepare --item <n> --origin <checkout> --keys <file> [--run <command>]...
@@ -29,7 +29,7 @@ Lots (state in $XDG_STATE_HOME/teire/item-<n>, inputs frozen before the worker s
 The daily run, for a scheduler or a bot (reads, checks, proposes; never fixes, pushes, merges or comments):
   teire daily [--github] [--max-prs <n>] [--json]
     ido collect --editors, niwa check --save and its reports; with --github (one machine only), ido also reads the
-    owner's repositories, and the Dependabot PRs of the configured owner's repositories, tested once per commit. GH_TOKEN: a read-only token.
+    owner's repositories and their settings, and the Dependabot PRs of the configured owner's repositories, tested once per commit. GH_TOKEN: a read-only token.
     Prints a summary ready to post (in the configured "lang", default "en"), or the whole result as JSON; state in $XDG_STATE_HOME/teire/daily.
     Exit: 0 complete, 3 incomplete (what is missing is named first), 2 nothing could be read.
 

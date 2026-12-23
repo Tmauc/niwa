@@ -129,11 +129,13 @@ else if (joined.includes("html")) console.log("<!DOCTYPE html><html></html>");
   expect((await s.run(false)).urgent.map(u => u.target)).toEqual([`github.com/${TEST_OWNER}/web/pnpm-lock.yaml`, "machine:x"]);
 }, 60_000);
 
-test.skipIf(!HAS_NIWA)("without --github, ido only fetches the editor lists, without the token, and gh is not called", async () => {
+test.skipIf(!HAS_NIWA)("ido only fetches the editor lists, without the token nor gh; with --github, the repositories and their settings too", async () => {
   const s = setup({ ido: `import { writeFileSync } from "node:fs"; writeFileSync(process.env.XDG_STATE_HOME + "/ido.log", process.argv.slice(2).join(" ") + " token=" + (process.env.GH_TOKEN ?? "") + "\\n");` });
   expect((await s.run(false)).missing).toEqual([]);
   expect(readFileSync(join(s.state, "ido.log"), "utf8")).toBe("collect --editors token=\n");
   expect(existsSync(join(s.root, "gh.log"))).toBe(false);
+  await s.run(true);
+  expect(readFileSync(join(s.state, "ido.log"), "utf8")).toBe(`collect --github ${TEST_OWNER} --settings --editors token=${TOKEN}\n`);
 }, 60_000);
 
 test.skipIf(!HAS_NIWA)("a PR is tested once per commit; the link is rebuilt, never copied", async () => {

@@ -48,11 +48,12 @@ function lot(rules: string[], options: { before?: (repo: string, git: (...a: str
 test.skipIf(!HAS_NIWA)("a lot niwa can fix ends as a verified commit, without any agent", async () => {
   const l = lot(["BUN-AGE", "BUN-BUILDS"]);
   expect(l.keys).toHaveLength(2);
+  writeTeireConfig(l.root, { commitAuthor: "Mona Lisa <1+octocat@users.noreply.github.com>" });
   const { code, out } = await l.fix();
   expect(out.reasons).toEqual([]); expect(code).toBe(0);
   expect(out).toMatchObject({ verdict: "pass", partial: false, branch: "teire/item-7", left: [] });
   expect(out.fixed.sort()).toEqual([...l.keys].sort());
-  expect(l.git("log", "-1", "--format=%an <%ae> %s", out.commit!)).toBe("teire fix <teire@localhost> chore(security): apply niwa K001 fixes");
+  expect(l.git("log", "-1", "--format=%an <%ae> %s", out.commit!)).toBe("Mona Lisa <1+octocat@users.noreply.github.com> chore(security): apply niwa K001 fixes");
   expect(l.git("show", "--name-only", "--format=", out.commit!)).toBe("bunfig.toml");
   expect(l.git("show", `${out.commit}:bunfig.toml`)).toContain("# kept");
   expect(JSON.parse(readFileSync(join(l.dir, "lot.json"), "utf8")).verified.candidate).toBe(out.commit);

@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig, resolveTool } from "./config";
+import { commitIdentity, loadConfig, resolveTool } from "./config";
 import { execute, privateMode, redact, reducedEnv, safeGitEnv, safeGitOptions, type Env } from "./process";
 import { check, lotDir, readLot, writeLot } from "./ship";
 import type { Receipt } from "./verify";
@@ -18,8 +18,6 @@ export interface Fixed {
   niwa: string;
 }
 
-const IDENTITY = ["-c", "user.name=teire fix", "-c", "user.email=teire@localhost"];
-
 export async function fix(item: number, env: Env): Promise<Fixed> {
   const { config: teireConfig } = loadConfig(env);
   const dir = lotDir(env, item), lot = readLot(dir), niwa = resolveTool("niwa", teireConfig.niwa, env);
@@ -32,7 +30,7 @@ export async function fix(item: number, env: Env): Promise<Fixed> {
 
   const gitEnv = safeGitEnv(env);
   // Checkout filters are programs chosen by the repository's configuration (including include.path): none may run.
-  const options = await safeGitOptions(lot.origin, gitEnv, IDENTITY);
+  const options = await safeGitOptions(lot.origin, gitEnv, commitIdentity(teireConfig, "fix"));
   const git = async (cwd: string, args: string[], codes = [0]) => {
     const r = await execute(["git", ...options, ...args], cwd, gitEnv, 120_000);
     if (!codes.includes(r.code ?? -1) || r.truncated) throw new Error(`git ${args[0]} failed: ${redact(r.stderr || r.stdout).trim().slice(-300)}`);
