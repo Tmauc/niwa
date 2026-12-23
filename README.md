@@ -33,7 +33,9 @@ bun install --frozen-lockfile                   # only the type checker and type
 Always go through the launcher (`./ido`, `ido.cmd`, `ido.ps1`): it keeps Bun from loading the `bunfig.toml` or `.env`
 of the folder it is called from.
 
-`--github` runs `gh api`, with `GH_TOKEN` when it is set, else with gh's own login. Archived repositories and forks are skipped.
+`--github` runs `gh api`, with `GH_TOKEN` when it is set, else with gh's own login. Archived repositories are skipped.
+Of a fork, only what its owner changed is kept: the default branch and the last 20 branches they pushed (for an organisation, anyone pushed) are compared with the
+original project, and a package already locked there is left out. `forks` lists where each branch started, for niwa.
 A user's private repositories are listed only when the token is theirs.
 
 | Exit code | Meaning |

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type GithubGet, ghApi, githubRepos, localRepos } from "../src/sources";
+import { GithubError, type GithubGet, ghApi, githubRepos, localRepos } from "../src/sources";
 import { cli, git, npmLock, packument, repo, tempDir, tree, world } from "./helpers";
 
 let stop: (() => unknown) | undefined;
@@ -74,7 +74,7 @@ const api = (table: Record<string, unknown>, asked: string[] = []): GithubGet =>
 const repository = (name: string, more = {}) => ({ full_name: `acme/${name}`, archived: false, default_branch: "main", ...more });
 const TABLE: Record<string, unknown> = {
   "users/acme": { type: "Organization" },
-  "orgs/acme/repos?type=all&per_page=100&page=1": [repository("App", { default_branch: "feat/x&y" }), repository("old", { archived: true }), repository("fork", { fork: true })],
+  "orgs/acme/repos?type=all&per_page=100&page=1": [repository("App", { default_branch: "feat/x&y" }), repository("old", { archived: true })],
   "repos/acme/App/commits?sha=feat%2Fx%26y&per_page=1": [{ sha: SHA }],
   [`repos/acme/App/git/trees/${SHA}?recursive=1`]: {
     truncated: false,
@@ -108,6 +108,140 @@ describe("GitHub", () => {
     for (const r of facts!.repos) expect(r.complete).toBe(false);
   });
 
+  describe("a fork: only what its owner changed", () => {
+    const sha = (c: string) => c.repeat(40);
+    const [TIP, START, HEAD, SAME, THEIRS, OURS] = ["1", "2", "3", "4", "5", "6"].map(sha) as [string, string, string, string, string, string];
+    const theirs = npmLock({ lodash: "4.17.15", minimist: "1.0.0" });
+    const ours = npmLock({ lodash: "4.17.15", minimist: "1.2.8", leftpad: "1.0.0" });
+    const entry = (path: string, blob: string, text: string) => ({ type: "blob", mode: "100644", path, sha: blob, size: Buffer.byteLength(text) });
+    const blob = (text: string) => ({ encoding: "base64", content: Buffer.from(text).toString("base64") });
+    const compared = (ahead: number, start = START) => ({ ahead_by: ahead, merge_base_commit: { sha: start }, base_commit: { sha: TIP } });
+    const FORK: Record<string, unknown> = {
+      "users/acme": { type: "User" },
+      user: { login: "acme" },
+      "user/repos?affiliation=owner&per_page=100&page=1": [repository("Tool", { fork: true })],
+      "repos/acme/Tool": { default_branch: "main", parent: { full_name: "Origin/Tool", default_branch: "dev" } },
+      "repos/acme/Tool/activity?actor=acme&per_page=100": [{ ref: "refs/heads/my/work" }, { ref: "refs/heads/my/work" }, { ref: "refs/heads/gone" }, { ref: "refs/tags/v1" }],
+      "repos/Origin/Tool/compare/dev...acme:main?per_page=1&page=2": compared(0, TIP),
+      "repos/Origin/Tool/compare/dev...acme:my%2Fwork?per_page=1&page=2": compared(3),
+      "repos/acme/Tool/commits?sha=my%2Fwork&per_page=1": [{ sha: HEAD }],
+      [`repos/acme/Tool/commits?sha=${START}&per_page=1`]: [{ sha: START }],
+      [`repos/acme/Tool/git/trees/${HEAD}?recursive=1`]: { tree: [entry("package-lock.json", OURS, ours), entry("docs/package-lock.json", SAME, LOCK)] },
+      [`repos/acme/Tool/git/trees/${START}?recursive=1`]: { tree: [entry("package-lock.json", THEIRS, theirs), entry("docs/package-lock.json", SAME, LOCK)] },
+      [`repos/acme/Tool/git/blobs/${OURS}`]: blob(ours),
+      [`repos/acme/Tool/git/blobs/${THEIRS}`]: blob(theirs),
+    };
+    // A GithubError, as gh answers: a deleted branch is told apart by its status.
+    const get = (table: Record<string, unknown>, asked: string[] = []): GithubGet => async (endpoint) => {
+      asked.push(endpoint);
+      if (!Object.hasOwn(table, endpoint)) throw new GithubError("GitHub API: HTTP 404", 404);
+      return table[endpoint];
+    };
+    const collect = async (table: Record<string, unknown>, asked: string[] = []) => {
+      const w = world((_, path) => (path.startsWith("/v1/") ? undefined : packument(["4.17.15", "1.0.0", "1.2.8"])), get(table, asked));
+      stop = w.stop;
+      return cli(["collect", "--github", "acme"], w.outside);
+    };
+
+    test("its packages and versions are kept, those of the original project left out", async () => {
+      const asked: string[] = [];
+      const { code, facts } = await collect(FORK, asked);
+      expect(facts!.errors).toEqual([]);
+      expect(code).toBe(0);
+      expect(facts!.repos).toEqual([{ identity: "github.com/acme/tool", commit: HEAD, complete: true, lockfiles: [expect.objectContaining({ path: "package-lock.json", packages: ["npm|leftpad|1.0.0", "npm|minimist|1.2.8"] })] }]);
+      expect(Object.keys(facts!.packages)).toEqual(["npm|leftpad|1.0.0", "npm|minimist|1.2.8"]);
+      expect(facts!.forks).toEqual([{ identity: "github.com/acme/tool", parent: "github.com/origin/tool", bases: [TIP, START] }]);
+      expect(asked.join()).not.toContain(SAME); // the same lockfile on both sides is not even read
+    });
+
+    test("a lockfile moved by the owner is compared with those of the original project", async () => {
+      const { facts } = await collect({ ...FORK, [`repos/acme/Tool/git/trees/${HEAD}?recursive=1`]: { tree: [entry("app/package-lock.json", OURS, ours)] } });
+      expect(facts!.repos[0]!.lockfiles).toEqual([expect.objectContaining({ path: "app/package-lock.json", packages: ["npm|leftpad|1.0.0", "npm|minimist|1.2.8"] })]);
+    });
+
+    test("a new lockfile keeps packages that exist in an untouched original lockfile", async () => {
+      const other = npmLock({ lodash: "4.17.15", leftpad: "1.0.0" });
+      const added = npmLock({ leftpad: "1.0.0", extra: "1.0.0" });
+      const [OTHER, ADDED] = ["7", "8"].map(sha) as [string, string];
+      const { code, facts } = await collect({
+        ...FORK,
+        "repos/Origin/Tool/compare/dev...acme:my%2Fwork?per_page=1&page=2": compared(0),
+        "repos/Origin/Tool/compare/dev...acme:main?per_page=1&page=2": compared(1),
+        "repos/acme/Tool/commits?sha=main&per_page=1": [{ sha: HEAD }],
+        [`repos/acme/Tool/git/trees/${START}?recursive=1`]: { tree: [entry("other/package-lock.json", OTHER, other), entry("broken/package-lock.json", SAME, "{bad")] },
+        [`repos/acme/Tool/git/trees/${HEAD}?recursive=1`]: { tree: [entry("other/package-lock.json", OTHER, other), entry("broken/package-lock.json", SAME, "{bad"), entry("new/package-lock.json", ADDED, added)] },
+        [`repos/acme/Tool/git/blobs/${OTHER}`]: blob(other),
+        [`repos/acme/Tool/git/blobs/${ADDED}`]: blob(added),
+      });
+      expect(code).toBe(0);
+      expect(facts!.repos[0]!.complete).toBe(true);
+      expect(facts!.repos[0]!.lockfiles).toEqual([expect.objectContaining({ path: "new/package-lock.json", packages: ["npm|extra|1.0.0", "npm|leftpad|1.0.0"] })]);
+    });
+
+    test("a moved lockfile is compared only with removed originals, not untouched ones", async () => {
+      const lockA = npmLock({ lodash: "4.17.15" });
+      const lockC = npmLock({ minimist: "1.2.8" });
+      const lockB = npmLock({ lodash: "4.17.15", minimist: "1.2.8" });
+      const [A, C, B] = ["7", "8", "9"].map(sha) as [string, string, string];
+      const { code, facts } = await collect({
+        ...FORK,
+        [`repos/acme/Tool/git/trees/${START}?recursive=1`]: { tree: [entry("a/package-lock.json", A, lockA), entry("c/package-lock.json", C, lockC)] },
+        [`repos/acme/Tool/git/trees/${HEAD}?recursive=1`]: { tree: [entry("b/package-lock.json", B, lockB), entry("c/package-lock.json", C, lockC)] },
+        [`repos/acme/Tool/git/blobs/${A}`]: blob(lockA),
+        [`repos/acme/Tool/git/blobs/${C}`]: blob(lockC),
+        [`repos/acme/Tool/git/blobs/${B}`]: blob(lockB),
+      });
+      expect(code).toBe(0);
+      expect(facts!.repos[0]!.lockfiles).toEqual([expect.objectContaining({ path: "b/package-lock.json", packages: ["npm|minimist|1.2.8"] })]);
+    });
+
+    test("an organization fork follows pushed branches without actor filter", async () => {
+      const { code, facts } = await collect({
+        ...FORK,
+        "users/acme": { type: "Organization" },
+        "orgs/acme/repos?type=all&per_page=100&page=1": [repository("Tool", { fork: true })],
+        "repos/acme/Tool/activity?per_page=100": [{ ref: "refs/heads/my/work" }],
+      });
+      expect(code).toBe(0);
+      expect(facts!.repos[0]!.lockfiles).toEqual([expect.objectContaining({ path: "package-lock.json", packages: ["npm|leftpad|1.0.0", "npm|minimist|1.2.8"] })]);
+    });
+
+    test("nothing changed by the owner: nothing to check, and complete", async () => {
+      const { code, facts } = await collect({ ...FORK, "repos/Origin/Tool/compare/dev...acme:my%2Fwork?per_page=1&page=2": compared(0) });
+      expect(code).toBe(0);
+      expect(facts!.repos).toEqual([{ identity: "github.com/acme/tool", commit: null, complete: true, lockfiles: [] }]);
+    });
+
+    test("a non-main branch deleted between compare and commit fetch is skipped", async () => {
+      const { "repos/acme/Tool/commits?sha=my%2Fwork&per_page=1": _, ...deleted } = FORK;
+      const { code, facts } = await collect(deleted);
+      expect(code).toBe(0);
+      expect(facts!.errors).toEqual([]);
+    });
+
+    test.each([
+      ["no original project", { "repos/acme/Tool": { default_branch: "main" } }],
+      ["a fork naming itself as original", {
+        "repos/acme/Tool": { default_branch: "main", parent: { full_name: "Acme/tool", default_branch: "main" } },
+        "repos/Acme/tool/compare/main...acme:main?per_page=1&page=2": { ahead_by: 0, merge_base_commit: { sha: HEAD }, base_commit: { sha: HEAD } },
+        "repos/Acme/tool/compare/main...acme:my%2Fwork?per_page=1&page=2": { ahead_by: 0, merge_base_commit: { sha: HEAD }, base_commit: { sha: HEAD } },
+      }],
+      ["an activity the token may not read", { "repos/acme/Tool/activity?actor=acme&per_page=100": { message: "no" } }],
+      ["a comparison without its commits", { "repos/Origin/Tool/compare/dev...acme:main?per_page=1&page=2": { ahead_by: 0 } }],
+      ["a negative ahead_by", {
+        "repos/Origin/Tool/compare/dev...acme:main?per_page=1&page=2": compared(-1),
+        "repos/acme/Tool/commits?sha=main&per_page=1": [{ sha: HEAD }],
+        [`repos/acme/Tool/git/trees/${HEAD}?recursive=1`]: { tree: [] },
+        [`repos/acme/Tool/git/trees/${START}?recursive=1`]: { tree: [] },
+      }],
+    ])("%s is an error of that fork, never clean facts", async (_, change) => {
+      const { code, facts } = await collect({ ...FORK, ...change });
+      expect(code).toBe(3);
+      expect(facts!.errors.map((e) => e.scope)).toEqual(["repo:github.com/acme/tool"]);
+      expect(facts!.repos).toEqual([]);
+    });
+  });
+
   test("an owner that cannot be listed, or an answer about someone else, is an error", async () => {
     for (const table of [{}, { ...TABLE, "orgs/acme/repos?type=all&per_page=100&page=1": [{ full_name: "evil/../x" }] }]) {
       expect(await githubRepos("acme", api(table))).toMatchObject({ repos: [], errors: [{ scope: "source:github.com/acme" }] });
@@ -118,7 +252,7 @@ describe("GitHub", () => {
     const page = (n: number, count: number) => Array.from({ length: count }, (_, i) => repository(`r${n}-${i}`, { archived: true }));
     const asked: string[] = [];
     const found = await githubRepos("acme", api({ "users/acme": { type: "User" }, user: { login: "Acme" }, "user/repos?affiliation=owner&per_page=100&page=1": page(1, 100), "user/repos?affiliation=owner&per_page=100&page=2": page(2, 3) }, asked));
-    expect(found).toEqual({ repos: [], errors: [] });
+    expect(found).toEqual({ repos: [], forks: [], errors: [] });
     expect(asked).toHaveLength(4);
   });
 

@@ -67,6 +67,15 @@ export interface RepoFacts {
   lockfiles: LockfileFacts[];
 }
 
+/** A fork: what is in one of the bases belongs to the original project. */
+export interface ForkFacts {
+  identity: string;
+  /** The original project: its identity, as for a repository. */
+  parent: string;
+  /** Commits of the original project: the head of its default branch, and where each followed branch started. */
+  bases: string[];
+}
+
 export interface MaliciousExtension {
   id: string;
   versions: string[] | null;
@@ -157,6 +166,8 @@ export interface Facts {
   errors: FactError[];
   repos: RepoFacts[];
   packages: Record<string, PackageFacts>;
+  /** Only with --github, when the owner has forks. */
+  forks?: ForkFacts[];
   editorExtensions?: EditorExtensionsFacts;
   githubSettings?: GithubSettingsFacts;
 }

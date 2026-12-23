@@ -9,7 +9,7 @@ import { HTTP, type HttpOptions } from "./http";
 import { isForeign, lockfilesOf, parseLockfile } from "./lockfiles";
 import { advisories } from "./osv";
 import { ENDPOINTS, type Endpoints, type Lookup, registryFacts, unknown } from "./registries";
-import { type Found, type GithubGet, type Repo, ghApi, githubRepos, localRepos, neighbours } from "./sources";
+import { type Fork, type Found, type GithubGet, type Repo, ghApi, githubRepos, localRepos, neighbours } from "./sources";
 import { type UserRegistries, loadUserRegistries } from "./user-registries";
 
 export interface Outside {
@@ -29,7 +29,7 @@ interface Seen extends Lookup {
 
 import { type FactError, type Facts, type LockfileFacts, type PackageFacts, type RepoFacts, clean, messageOf, pool } from "./types";
 
-async function readRepo(repo: Repo, seen: Seen[], errors: FactError[], userRegistries: UserRegistries): Promise<RepoFacts> {
+async function readRepo(repo: Repo, seen: Seen[], errors: FactError[], userRegistries: UserRegistries, paths = lockfilesOf(repo.files)): Promise<RepoFacts> {
   const scope = `repo:${repo.identity}`;
   const lockfiles: LockfileFacts[] = [];
   let complete = true;
@@ -37,7 +37,7 @@ async function readRepo(repo: Repo, seen: Seen[], errors: FactError[], userRegis
     complete = false;
     errors.push({ scope, message: clean(message, 300) });
   };
-  for (const path of lockfilesOf(repo.files)) {
+  for (const path of paths) {
     if (isForeign(path)) {
       lockfiles.push({ path: clean(path, 300), ecosystem: "unknown", packages: [], direct: [], directKnown: false, unchecked: ["all its packages (no source for this format)"] });
       continue;
@@ -67,6 +67,46 @@ async function readRepo(repo: Repo, seen: Seen[], errors: FactError[], userRegis
   return { identity: repo.identity, commit: repo.commit(), complete, lockfiles };
 }
 
+/** Every path of a lockfile, and what its branch adds to the original project: a package already locked there is theirs. */
+async function readFork({ facts, branches }: Fork, seen: Seen[], errors: FactError[], userRegistries: UserRegistries): Promise<RepoFacts> {
+  const merged = new Map<string, LockfileFacts>();
+  let complete = true;
+  for (const { head, base } of branches) {
+    const current = lockfilesOf(head.files);
+    const changed = current.filter((f) => !base.blob?.(f) || base.blob(f) !== head.blob?.(f));
+    if (changed.length === 0) continue;
+    const originals = lockfilesOf(base.files);
+    const present = new Set(current);
+    // A lockfile the original project does not have may be one that disappeared, moved: compare with removed ones only.
+    const removed = originals.filter((f) => !present.has(f));
+    const compared = [...new Set([...changed.filter((f) => originals.includes(f)), ...(changed.some((f) => !originals.includes(f)) ? removed : [])])];
+    const theirs = await readRepo(base, [], errors, userRegistries, compared);
+    const added: Seen[] = [];
+    const ours = await readRepo(head, added, errors, userRegistries, changed);
+    complete &&= theirs.complete && ours.complete;
+    for (const lockfile of ours.lockfiles) {
+      const twin = theirs.lockfiles.filter((l) => l.path === lockfile.path);
+      const locked = twin.length > 0 ? twin : theirs.lockfiles.filter((l) => !present.has(l.path));
+      const known = new Set(locked.flatMap((l) => l.packages));
+      const unchecked = new Set(locked.flatMap((l) => l.unchecked));
+      const kept = merged.get(lockfile.path);
+      const join = (a: string[] | undefined, b: string[]) => [...new Set([...(a ?? []), ...b])].sort();
+      const packages = lockfile.packages.filter((k) => !known.has(k));
+      merged.set(lockfile.path, {
+        ...lockfile,
+        packages: join(kept?.packages, packages),
+        direct: join(kept?.direct, lockfile.direct.filter((k) => !known.has(k))),
+        directKnown: lockfile.directKnown && kept?.directKnown !== false,
+        unchecked: join(kept?.unchecked, lockfile.unchecked.filter((u) => !unchecked.has(u))),
+      });
+      seen.push(...added.filter((p) => packages.includes(p.key)));
+    }
+  }
+  const lockfiles = [...merged.values()].filter((l) => l.packages.length > 0 || l.unchecked.length > 0);
+  // Several branches are no single commit.
+  return { identity: facts.identity, commit: branches.length === 1 ? branches[0]!.head.commit() : null, complete, lockfiles };
+}
+
 export interface CollectOptions {
   editors?: boolean;
   settings?: boolean;
@@ -83,6 +123,9 @@ export async function collect(config: Config, env: Env, { endpoints, http, githu
   const userRegistries = loadUserRegistries(env);
   const seen: Seen[] = [];
   const read = await pool([...repos.values()], 4, (repo) => readRepo(repo, seen, errors, userRegistries));
+  // A local folder named with paths is read whole, fork or not.
+  const forks = sources.flatMap((s) => s.forks ?? []);
+  read.push(...(await pool(forks.filter((f) => !repos.has(f.facts.identity)), 2, (f) => readFork(f, seen, errors, userRegistries))));
 
   // Private in one lockfile, or by its name in the config: private everywhere, whatever the version.
   const isPrivate = matcher(config.private);
@@ -132,6 +175,7 @@ export async function collect(config: Config, env: Env, { endpoints, http, githu
     errors,
     repos: read,
     packages,
+    ...(forks.length > 0 ? { forks: forks.map((f) => f.facts) } : {}),
     ...(editors ? { editorExtensions: editors.facts } : {}),
     ...(ghSettings ? { githubSettings: ghSettings.facts } : {}),
   };

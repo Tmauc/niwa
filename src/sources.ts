@@ -4,7 +4,7 @@ import { join, posix, relative, sep } from "node:path";
 import { git } from "./git";
 import { repoIdentity } from "./identity";
 import { lockfilesOf } from "./lockfiles";
-import { asArray, asObject, asString, clean, isObject, messageOf, pool } from "./types";
+import { type ForkFacts, asArray, asObject, asString, clean, isObject, messageOf, pool } from "./types";
 
 /** No real lockfile is larger, and memory stays bounded. */
 const MAX_FILE = 64 * 1024 * 1024;
@@ -17,11 +17,26 @@ export interface Repo {
   read: (path: string) => Promise<string | undefined>;
   /** The commit that holds everything read so far, null when there is none (local change, no commit yet). */
   commit: () => string | null;
+  /** The blob of a path (GitHub only): equal blobs are not read twice. */
+  blob?: (path: string) => string | undefined;
+}
+
+/** The owner's branch of a fork, and the original project at the commit it started from. */
+export interface ForkBranch {
+  head: Repo;
+  base: Repo;
+}
+
+export interface Fork {
+  facts: ForkFacts;
+  /** Branches holding commits the original project does not have. */
+  branches: ForkBranch[];
 }
 
 /** What a source gave: repositories, and what could not be read. */
 export interface Found {
   repos: Repo[];
+  forks?: Fork[];
   errors: { scope: string; message: string }[];
 }
 
@@ -236,10 +251,50 @@ export async function listGithubRepos(owner: string, get: GithubGet): Promise<{ 
   }
 }
 
-async function listRepos(owner: string, get: GithubGet): Promise<{ name: string; branch: string }[]> {
-  const { repos } = await listGithubRepos(owner, get);
-  // A fork is the work of others: its alerts are theirs to fix. To follow one, clone it and name it with paths.
-  return repos.filter((r) => !r.archived && !r.fork).map((r) => ({ name: r.name, branch: r.branch }));
+/** Followed branches of one fork, the last pushed first: beyond, old work. */
+const MAX_FORK_BRANCHES = 20;
+
+/**
+ * A fork is the work of others, but for what its owner changed: the default branch and the branches the
+ * owner pushed (a fork may hold thousands of branches of the original project), each compared with the original.
+ */
+async function githubFork(owner: string, name: string, person: boolean, get: GithubGet): Promise<Fork> {
+  const detail = asObject(await get(`repos/${owner}/${name}`));
+  const parent = asObject(detail.parent);
+  const from = asString(parent.full_name) ?? "";
+  const [main, original] = [asString(detail.default_branch), asString(parent.default_branch)];
+  if (!/^[\w-]+\/(?!\.+$)[\w.-]+$/.test(from) || from.toLowerCase() === `${owner}/${name}`.toLowerCase() || !main || !original) throw new Error("GitHub API: fork without its original project");
+  const pushed: string[] = [];
+  // Organization forks are pushed by member logins, not by the organization name.
+  const activity = await get(`repos/${owner}/${name}/activity?${person ? `actor=${owner}&` : ""}per_page=100`);
+  if (!Array.isArray(activity)) throw new Error("GitHub API: unexpected activity");
+  for (const { ref } of activity.map(asObject)) if (typeof ref === "string" && ref.startsWith("refs/heads/")) pushed.push(ref.slice(11));
+  const bases = new Set<string>();
+  const branches: ForkBranch[] = [];
+  for (const branch of [...new Set([main, ...pushed])].slice(0, MAX_FORK_BRANCHES)) {
+    let compared;
+    try {
+      // The second page: the counts and the commits of the comparison, without its patches.
+      compared = asObject(await get(`repos/${from}/compare/${encodeURIComponent(original)}...${owner}:${encodeURIComponent(branch)}?per_page=1&page=2`));
+    } catch (error) {
+      // Pushed, then deleted: nothing left to follow.
+      if (branch !== main && error instanceof GithubError && error.status === 404) continue;
+      throw error;
+    }
+    const [start, tip] = [asObject(compared.merge_base_commit).sha, asObject(compared.base_commit).sha].map(String) as [string, string];
+    if (!SHA.test(start) || !SHA.test(tip) || !Number.isInteger(compared.ahead_by) || (compared.ahead_by as number) < 0) throw new Error("GitHub API: unexpected comparison");
+    bases.add(tip).add(start);
+    if (compared.ahead_by === 0) continue;
+    let head: Repo;
+    try {
+      head = await githubRepo(owner, name, branch, get);
+    } catch (error) {
+      if (branch !== main && error instanceof GithubError && error.status === 404) continue;
+      throw error;
+    }
+    branches.push({ head, base: await githubRepo(owner, name, start, get) });
+  }
+  return { facts: { identity: `github.com/${owner}/${name}`.toLowerCase(), parent: `github.com/${from}`.toLowerCase(), bases: [...bases] }, branches };
 }
 
 async function githubRepo(owner: string, name: string, branch: string, get: GithubGet): Promise<Repo> {
@@ -275,6 +330,7 @@ async function githubRepo(owner: string, name: string, branch: string, get: Gith
       return bytes.toString("utf8");
     },
     commit: () => commit,
+    blob: (path) => asString(blobs.get(path)?.sha),
   };
 }
 
@@ -283,21 +339,25 @@ export const OWNER = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
 
 export async function githubRepos(owner: string, get: GithubGet): Promise<Found> {
   const found: Found = { repos: [], errors: [] };
-  let list;
+  let list, kind;
   try {
-    list = await listRepos(owner, get);
+    const all = await listGithubRepos(owner, get);
+    [list, kind] = [all.repos.filter((r) => !r.archived), all.kind];
   } catch (error) {
     return { repos: [], errors: [{ scope: `source:github.com/${owner.toLowerCase()}`, message: messageOf(error) }] };
   }
-  const repos = await pool(list, 4, async ({ name, branch }) => {
+  const read = async <T>(name: string, work: () => Promise<T>): Promise<T | undefined> => {
     try {
-      return await githubRepo(owner, name, branch, get);
+      return await work();
     } catch (error) {
       found.errors.push({ scope: `repo:github.com/${owner}/${name}`.toLowerCase(), message: messageOf(error) });
       return undefined;
     }
-  });
+  };
+  const repos = await pool(list.filter((r) => !r.fork), 4, ({ name, branch }) => read(name, () => githubRepo(owner, name, branch, get)));
+  const forks = await pool(list.filter((r) => r.fork), 4, ({ name }) => read(name, () => githubFork(owner, name, kind !== "Organization", get)));
   found.repos = repos.filter((r) => r !== undefined);
+  found.forks = forks.filter((f) => f !== undefined);
   return found;
 }
 
