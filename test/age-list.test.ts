@@ -34,3 +34,16 @@ describe("a delay of their own for some packages", () => {
     expect(((await (await m.get("/npm/agent")).json()) as { "dist-tags": { latest: string } })["dist-tags"].latest).toBe("1.0.0");
   });
 });
+
+test("reject impossible registry names in delay rules", () => {
+  for (const [eco, name] of [["npm", "@scope"], ["npm", "pkg@1"], ["PyPI", "@org/*"], ["crates.io", "lib.rs"]] as const) {
+    expect(() => parsePolicy({ minReleaseAgeDaysFor: { [eco]: { [name]: 1 } } })).toThrow(`minReleaseAgeDaysFor.${eco}`);
+  }
+});
+
+test("conflicting delays for the same normalized name are ambiguous", () => {
+  for (const [eco, names] of [["npm", ["@Org/x*", "@org/x*"]], ["PyPI", ["a.B", "a_b"]], ["crates.io", ["a-b", "a_b"]]] as const) {
+    const rules = { [names[0]]: 1, [names[1]]: 7 };
+    expect(() => parsePolicy({ minReleaseAgeDaysFor: { [eco]: rules } })).toThrow("duplicate");
+  }
+});

@@ -19,8 +19,8 @@ test("audit is relayed, plain or gzipped, without private names nor client heade
   const question = JSON.stringify({ left: ["1.0.0"], "@acme/secret": ["2.0.0"], ...many });
   for (const [body, headers] of [[question, {}], [gzipSync(question), { "content-encoding": "gzip" }]] as const) {
     const r = await ask(w, body, { ...headers, authorization: "Bearer client-token", cookie: "a=b" });
-    expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ left: [{ id: 1, severity: "high" }] });
+    expect(r.status).toBe(403);
+    expect(await r.json()).toEqual({ error: expect.stringMatching(/audit incomplete.*@acme\/secret/), advisories: { left: [{ id: 1, severity: "high" }] } });
   }
   expect(asked).toHaveLength(2);
   for (const { body, headers } of asked) {
@@ -62,7 +62,7 @@ test("mixed audit bounds withheld report and marks header without leaking upstre
     w.state.respond = async (req, path) => (path === PATH && req.method === "POST" ? Response.json({}) : undefined);
     const manyPriv = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`@acme/p${i}`, ["1.0.0"]]));
     const r = await ask(w, JSON.stringify({ left: ["1.0.0"], ...manyPriv }));
-    expect(r.status).toBe(200);
+    expect(r.status).toBe(403);
     expect(r.headers.get("x-mon-audit-withheld")).toContain("+4990 more");
     expect(w.reports.at(-1)?.length ?? Infinity).toBeLessThan(1024);
     expect(privHits).toEqual([]);
@@ -155,6 +155,9 @@ test("npm out of order is an error, never a clean audit", async () => {
     () => Response.json({ error: "boom" }),
     () => Response.json({ left: "not-an-array" }),
     () => Response.json({ left: [1] }),
+    () => Response.json({ left: [{}] }),
+    () => Response.json({ unexpected: [{ id: 1, severity: "low" }] }),
+    () => Response.json({ error: [] }),
   ];
   for (const make of badAnswers) {
     w.state.respond = make;

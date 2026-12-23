@@ -44,9 +44,11 @@ bubblewrap; macOS: `sandbox-exec` / Seatbelt) where the secrets of your home fol
   pasteboard, and no nested `sandbox-exec`.
 - **The project is writable, commits work, pushes do not:** there is no credential to push with. Git hooks, config,
   `commondir`, `alternates`, `info`, `modules` and linked worktree internals are read-only, so nothing can be planted
-  for the next `git` you run yourself.
+  for the next `git` you run yourself in this repository. Not covered: another repository inside the project (or every one
+  below a plain folder), and hooks kept among the files of the project (`core.hooksPath`, husky).
 - `claude`, `codex` and `agy` get their own state folder; the settings and hooks they would obey outside stay as they
-  were (a link is put back afterwards, with a message and exit 1).
+  were (a link is put back afterwards, with a message and exit 1). A script they call from elsewhere in that folder, such
+  as `~/.claude/statusline.sh`, stays writable: keep it in `~/.claude/hooks`.
 - The agent guard works inside, with your policy, read-only. Its decisions are not kept: `~/.local/state/mon` is out of
   reach, since `mon uninstall` obeys what is written there.
 - Package managers are pointed at the gate when it answers, except cargo, which reads no variable for it. On Linux,
@@ -70,10 +72,16 @@ folders (`/etc`, `/opt`, `/var/lib`) stay readable. On macOS:
 - Readable system folders (`/System/Library`, `/System/Applications`, `/System/Cryptexes`, `/usr`, `/bin`, `/sbin`,
   `/opt`, `/Library/Developer`, `/Library/Frameworks`, `/Applications`, `/private/etc`, etc.) stay readable;
   `/System/Volumes/Data` and `/Library/Keychains` are not opened.
+  Homebrew keeps the data of local services there (`/opt/homebrew/var`, `/usr/local/var`), in your name: readable too.
+- **What the command leaves in the background goes on after it,** still confined (on Linux everything stops with it). It can
+  then change `~/.claude.json`, which mon has already checked: look at `mcpServers` if a process was left.
 - `--offline` also blocks loopback TCP/UDP, DNS (`mDNSResponder`), and all Unix sockets; without `--offline`, IP
   network (including localhost) and `mDNSResponder` are open, while arbitrary Unix sockets remain denied.
-- `sandbox-exec` has no symbolic `TIOCSTI` rule in SBPL, so terminal keystroke injection is not checked the way Linux
-  checks `dev.tty.legacy_tiocsti`.
+- The command keeps your terminal, not your other windows. Typing in it for the shell that comes after (`TIOCSTI`) is
+  refused by a rule skipped on a macOS that does not know it: mon does not check, as it does on Linux.
+- **On macOS, a command can read the environment variables of your other programs** (`kern.procargs2`; tried on macOS 27,
+  Seatbelt does not stop it). Keep tokens out of the shells and applications open meanwhile, or use `--offline` so that
+  nothing read can leave.
 - A secret written in `~/.gitconfig` or `~/.config/mise/config.toml` is visible on both systems: keep none there.
   Killing mon itself with SIGKILL skips the restore step (and on macOS leaves the empty per-run temp dir behind).
   Claude Code has a sandbox of its own, for its shell commands; here the whole agent is inside, its file tools and MCP
@@ -166,7 +174,7 @@ Side effects to know:
   sed -E -i 's#http://127.0.0.1:4874/pypi/files/[^/]+/#https://files.pythonhosted.org/#; s#http://127.0.0.1:4874/pypi/simple/?#https://pypi.org/simple#' uv.lock
   ```
 
-- `npm audit`, `pnpm audit` and `bun audit` are relayed to npm on `/-/npm/v1/security/advisories/bulk` only (plain or `gzip`/`x-gzip` up to 8 MiB, `application/json`; `deflate`/`br` return `415`, and older `/audits` and `/audits/quick` routes are not relayed). Private names (including those with their own `upstream`) are withheld: an all-private audit fails with `403`, and a mixed audit logs the withheld names and sets `x-mon-audit-withheld` (which `npm`, `pnpm` and `bun` ignore, so `bun` still counts them as checked). Malformed or empty upstream answers return `502`. Yarn 4 was not tested. `search`, `login` and `publish` are not relayed: give them `--registry https://registry.npmjs.org`.
+- `npm audit`, `pnpm audit` and `bun audit` are relayed to npm on `/-/npm/v1/security/advisories/bulk` only (plain or `gzip`/`x-gzip` up to 8 MiB, `application/json`; `deflate`/`br` return `415`, and older `/audits` and `/audits/quick` routes are not relayed). Private names (including those with their own `upstream`) are withheld: any audit containing private packages fails with `403`. For mixed audits, the response retains public results in `advisories` and lists omitted names in `x-mon-audit-withheld`. Malformed or empty upstream answers return `502`. Yarn 4 was not tested. `search`, `login` and `publish` are not relayed: give them `--registry https://registry.npmjs.org`.
 - Any local program, other users of the machine included, can ask the gate, so also read your private packages through it once an upstream has credentials.
 - The gate asks npm for full documents (the short ones have no dates), up to 80 MB for the largest: count 100 to 500 MB of memory.
 

@@ -23,3 +23,18 @@ test("an unwritable log directory does not turn a 403 refusal into a 500", async
     chmodSync(w.logDir, 0o700);
   }
 });
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a failed hide log is retried when the registry document is refreshed", async () => {
+  using w = world();
+  w.add("mixed", { "1.0.0": {}, "2.0.0": { days: 1 } }, { latest: "2.0.0" });
+  chmodSync(w.logDir, 0o555);
+  try {
+    expect((await w.get("/npm/mixed")).status).toBe(200);
+    expect(w.decisions()).toEqual([]);
+  } finally {
+    chmodSync(w.logDir, 0o700);
+  }
+  w.state.now = () => Date.now() + 3600_000;
+  expect((await w.get("/npm/mixed")).status).toBe(200);
+  expect(w.decisions().map(d => d.action)).toEqual(["hide"]);
+});

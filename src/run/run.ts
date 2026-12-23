@@ -69,7 +69,8 @@ export async function runSandboxed(argv: string[], cwd: string, env: Env): Promi
     const plan = { home: h, project, agent, read: [...guard, ...given(values.read)], write: given(values.write), network: !values.offline, terminal: tty && !injection };
     const { args, locked, placeholders } = macos
       ? (() => {
-          const built = seatbeltArgsForPlan({ ...plan, tmpDir: runTmp! });
+          const name = tty ? Bun.spawnSync(["/usr/bin/tty"], { stdin: "inherit" }).stdout.toString().trim() : "";
+          const built = seatbeltArgsForPlan({ ...plan, tmpDir: runTmp!, tty: /^\/dev\/ttys\d+$/.test(name) ? name : undefined });
           return { args: built.args, locked: built.locked, placeholders: new Set<string>() };
         })()
       : (() => {
@@ -84,7 +85,7 @@ export async function runSandboxed(argv: string[], cwd: string, env: Env): Promi
     const restoreClaude = agent === "claude" ? watchClaudeJson(h) : () => [];
     const proc = Bun.spawn([launcher!, ...args, ...command], { cwd: project, env: inner as Record<string, string>, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
     // Ctrl-C reaches the command through the terminal; a signal sent to mon alone is passed on.
-    for (const signal of ["SIGTERM", "SIGHUP"] as const) process.on(signal, () => proc.kill(signal));
+    for (const signal of ["SIGTERM", "SIGHUP", "SIGQUIT"] as const) process.on(signal, () => proc.kill(signal));
     process.on("SIGINT", () => {});
     const code = await proc.exited;
     const changed = [...restore(), ...restoreClaude()];
@@ -92,6 +93,10 @@ export async function runSandboxed(argv: string[], cwd: string, env: Env): Promi
     return changed.length > 0 && code === 0 ? 1 : code;
   } finally {
     if (placed) clearPlaceholder(commondir);
-    if (runTmp) rmSync(runTmp, { recursive: true, force: true });
+    if (runTmp) {
+      // A folder the command left without write permission cannot be emptied.
+      Bun.spawnSync(["/bin/chmod", "-R", "u+rwx", runTmp], { stderr: "ignore" });
+      rmSync(runTmp, { recursive: true, force: true });
+    }
   }
 }

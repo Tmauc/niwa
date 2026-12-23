@@ -245,7 +245,7 @@ describe("Seatbelt SBPL generation (pure)", () => {
     for (const svc of MAC_MACH_NETWORK) expect(profile).not.toContain(svc);
   });
 
-  test("terminal flag gates pseudo-tty and tty devices without symbolic TIOCSTI", () => {
+  test("terminal flag gates pseudo-tty and tty devices", () => {
     const withoutTty = buildSeatbeltProfile(baseSpec({ terminal: false })).profile;
     const withTty = buildSeatbeltProfile(baseSpec({ terminal: true })).profile;
     expect(withoutTty).not.toContain("pseudo-tty");
@@ -253,7 +253,30 @@ describe("Seatbelt SBPL generation (pure)", () => {
     expect(withTty).toContain("(allow pseudo-tty)");
     expect(withTty).toContain("/dev/ptmx");
     expect(withTty).toContain("/dev/ttys");
-    expect(withTty).not.toContain("TIOCSTI");
+  });
+
+  test("the rule against reading the arguments of other processes is there, for the versions of macOS that follow it", () => {
+    const lines = buildSeatbeltProfile(baseSpec()).profile.split("\n");
+    expect(lines.indexOf('(deny sysctl-read (sysctl-name-prefix "kern.procargs"))')).toBeGreaterThan(lines.indexOf("(allow sysctl-read)"));
+  });
+
+  test("a writable file cannot be frozen: mon puts the guarded keys of ~/.claude.json back afterwards", () => {
+    const path = "/Users/alice/.claude.json";
+    const { profile, params } = buildSeatbeltProfile(baseSpec({ readWrite: [{ path, isFile: true }] }));
+    const key = params.find(([, v]) => v === path)![0];
+    const deny = profile.indexOf(`(deny file-write-flags file-write-acl (literal (param "${key}")))`);
+    expect(deny).toBeGreaterThan(profile.indexOf(`(allow file-read* file-write* (literal (param "${key}")))`));
+  });
+
+  test("a terminal is its own and those opened inside, never another window of the person, and nothing can be typed in it", () => {
+    const { profile, params } = buildSeatbeltProfile(baseSpec({ terminal: true, tty: "/dev/ttys004" }));
+    const lines = profile.split("\n");
+    const opened = lines.filter((l) => l.startsWith("(allow file-read* file-write*") && l.includes("ttys"));
+    expect(opened).toEqual(['(allow file-read* file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))']);
+    const key = params.find(([, v]) => v === "/dev/ttys004")![0];
+    expect(lines).toContain(`(allow file-read* file-write* (literal (param "${key}")))`);
+    const typing = lines.indexOf("(if (defined? 'TIOCSTI) (deny file-ioctl (ioctl-command TIOCSTI)))");
+    expect(typing).toBeGreaterThan(lines.findLastIndex((l) => l.startsWith("(allow file-ioctl")));
   });
 
   test("path validation and alias normalization", () => {
@@ -283,6 +306,14 @@ describe("Seatbelt SBPL generation (pure)", () => {
       PATH: "/usr/bin",
       TERM_PROGRAM: "Apple_Terminal",
     });
+  });
+
+  test("~/.config/git/credentials is denied before it exists: the person may save one during the run", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "mon-sb-creds-")));
+    tempDirs.push(root);
+    for (const dir of ["home/.config/git", "project", "run-tmp"]) mkdirSync(join(root, dir), { recursive: true });
+    const { spec } = macosSeatbeltSpec({ home: join(root, "home"), project: join(root, "project"), read: [], write: [], network: false, terminal: false, tmpDir: join(root, "run-tmp") });
+    expect(spec.gitCredentials).toBe(join(root, "home/.config/git/credentials"));
   });
 
   test("macosSeatbeltSpec and seatbeltArgsForPlan resolve symlink chains, credentials, and missing locked paths", () => {

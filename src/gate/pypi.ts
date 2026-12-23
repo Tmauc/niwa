@@ -5,7 +5,7 @@ import { canonicalVersion } from "./pep440";
 import { type Item, type Json, type Registry, isObject, objectOf } from "./registry";
 import { publicationDate } from "./verdict";
 
-export const PYPI_NAME = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i;
+export { PYPI_NAME } from "./names";
 export const SIMPLE_JSON = "application/vnd.pypi.simple.v1+json";
 export const SIMPLE_HTML = "application/vnd.pypi.simple.v1+html";
 

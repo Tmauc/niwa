@@ -2,7 +2,7 @@
 import { type Item, type Registry, objectOf } from "./registry";
 import { publicationDate } from "./verdict";
 
-export const CRATE_NAME = /^[a-z][a-z0-9_-]{0,63}$/i;
+export { CRATE_NAME } from "./names";
 const FILES = "https://static.crates.io/crates";
 
 interface CrateItem extends Item {

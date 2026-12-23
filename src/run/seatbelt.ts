@@ -158,12 +158,14 @@ export interface SeatbeltSpec {
   readWrite: SeatbeltEntry[];
   /** TOOLS entries re-locked read-only after readWrite so project/--write cannot reopen them. */
   tools: SeatbeltEntry[];
-  /** ~/.config/git/credentials if present: re-denied for reads and writes after TOOLS. */
+  /** ~/.config/git/credentials, present or not: re-denied for reads and writes after TOOLS. */
   gitCredentials?: string;
   /** Locked paths (git hooks/config/commondir/alternates/worktree internals, agent locked paths, symlink hops and targets). */
   locked: string[];
   network: boolean;
   terminal: boolean;
+  /** The terminal mon was started from (/dev/ttysNNN): the only one opened before the sandbox that the command may reopen. */
+  tty?: string;
 }
 
 export interface SeatbeltResult {
@@ -239,6 +241,9 @@ export function buildSeatbeltProfile(spec: SeatbeltSpec): SeatbeltResult {
     "(allow process-info* (target same-sandbox))",
     "(allow signal (target same-sandbox))",
     "(allow sysctl-read)",
+    // kern.procargs2 gives the environment of any process of the same person: the tokens cleanEnv drops are in their shells.
+    // macOS 27 ignores this rule, and a list of allowed names too (tried on a real Mac): the README says it is readable.
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
     // Requires file-read-data as well; needed for dyld shared cache, JIT (Node/Bun) and native addons.
     "(allow file-map-executable)",
     '(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))',
@@ -258,8 +263,15 @@ export function buildSeatbeltProfile(spec: SeatbeltSpec): SeatbeltResult {
   if (spec.terminal) {
     lines.push(
       "(allow pseudo-tty)",
-      '(allow file-read* file-write* (literal "/dev/ptmx") (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))',
+      '(allow file-read* file-write* (literal "/dev/ptmx") (literal "/dev/tty"))',
+      // ttyname() looks its device up in this folder: the names, not the devices.
+      '(allow file-read-data (literal "/dev"))',
+      // The other windows of the person are /dev/ttysNNN too, and theirs to read: only a pty opened inside has this extension (same rule in Codex).
+      '(allow file-read* file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))',
+      ...(spec.tty ? [`(allow file-read* file-write* ${expr(spec.tty, true)})`] : []),
       '(allow file-ioctl (literal "/dev/ptmx") (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))',
+      // What is typed there is read by the shell of the person once the command is over (same rule in Claude Code's sandbox-runtime).
+      "(if (defined? 'TIOCSTI) (deny file-ioctl (ioctl-command TIOCSTI)))",
     );
   }
 
@@ -303,6 +315,8 @@ export function buildSeatbeltProfile(spec: SeatbeltSpec): SeatbeltResult {
     ";; Allowed reads and executable paths.",
     ...readOnly.map((e) => `(allow file-read* ${expr(e.path, e.isFile)})`),
     ...readWrite.map((e) => `(allow file-read* file-write* ${expr(e.path, e.isFile)})`),
+    // chflags uchg or an ACL would keep mon from putting ~/.claude.json back.
+    ...readWrite.filter((e) => e.isFile).map((e) => `(deny file-write-flags file-write-acl ${expr(e.path, true)})`),
     "",
     ";; Restrict process-exec* (including script interpreters) to readable locations.",
     ...execPaths.map((e) => {
@@ -383,7 +397,7 @@ function canonicalPath(path: string, followFinal = true): string {
 }
 
 /** Inspect the filesystem for a Plan and build the corresponding SeatbeltSpec. */
-export function macosSeatbeltSpec(p: Plan & { tmpDir: string }): { spec: SeatbeltSpec; locked: string[] } {
+export function macosSeatbeltSpec(p: Plan & { tmpDir: string; tty?: string }): { spec: SeatbeltSpec; locked: string[] } {
   const h = realpathSync(p.home);
   const project = realpathSync(p.project);
   const tmpDir = realpathSync(p.tmpDir);
@@ -416,8 +430,7 @@ export function macosSeatbeltSpec(p: Plan & { tmpDir: string }): { spec: Seatbel
       if (existsSync(path)) read.push(entry(path));
     }
   }
-  const gitCredsPath = at(".config/git/credentials");
-  const gitCredentials = lstatSync(gitCredsPath, { throwIfNoEntry: false }) ? canonicalPath(gitCredsPath, false) : undefined;
+  const gitCredentials = canonicalPath(at(".config/git/credentials"), false);
   return {
     spec: {
       home: h,
@@ -430,13 +443,14 @@ export function macosSeatbeltSpec(p: Plan & { tmpDir: string }): { spec: Seatbel
       locked,
       network: p.network,
       terminal: p.terminal,
+      tty: p.tty,
     },
     locked: baseLocked,
   };
 }
 
 /** Convenience wrapper producing sandbox-exec arguments for a real Plan on macOS. */
-export function seatbeltArgsForPlan(p: Plan & { tmpDir: string }): { args: string[]; locked: string[] } {
+export function seatbeltArgsForPlan(p: Plan & { tmpDir: string; tty?: string }): { args: string[]; locked: string[] } {
   const { spec, locked } = macosSeatbeltSpec(p);
   return { args: seatbeltArgs(spec), locked };
 }

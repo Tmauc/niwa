@@ -2,6 +2,7 @@
 // needs comes back, so a credential file nobody thought of is absent, not merely forbidden.
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 export type Env = Record<string, string | undefined>;
@@ -18,11 +19,11 @@ interface Agent {
 export const AGENTS: Record<string, Agent> = {
   claude: {
     state: [".claude", ".claude.json"],
-    locked: [".claude/settings.json", ".claude/settings.local.json", ".claude/plugins", ".claude/skills", ".claude/hooks", ".claude/commands", ".claude/agents", ".claude/rules", ".claude/shell-snapshots", ".claude/keybindings.json", ".claude/CLAUDE.md"],
+    locked: [".claude/local", ".claude/settings.json", ".claude/settings.local.json", ".claude/plugins", ".claude/skills", ".claude/hooks", ".claude/commands", ".claude/agents", ".claude/rules", ".claude/shell-snapshots", ".claude/keybindings.json", ".claude/CLAUDE.md"],
   },
   codex: {
     state: [".codex"],
-    locked: [".codex/config.toml", ".codex/hooks.json", ".codex/skills", ".codex/rules", ".codex/shell_snapshots", ".codex/plugins", ".codex/AGENTS.md", ".codex/AGENTS.override.md"],
+    locked: [".codex/packages", ".codex/config.toml", ".codex/hooks.json", ".codex/skills", ".codex/rules", ".codex/shell_snapshots", ".codex/plugins", ".codex/AGENTS.md", ".codex/AGENTS.override.md"],
   },
   agy: {
     state: [".gemini"],
@@ -59,7 +60,8 @@ export function projectOf(cwd: string, home: string): string {
     if (dirname(d) === d) break;
   }
   if (inside(dir, realpathSync(home))) throw new SandboxError(`${dir} holds the whole home folder: run it from a project`);
-  if (isMaskedRoot(dir)) throw new SandboxError(`${dir} is a masked system folder: run it from a project`);
+  // On macOS each person has their own /private/var/folders/xx/yyy/T, no fixed name to list.
+  if (isMaskedRoot(dir) || (existsSync(tmpdir()) && dir === realpathSync(tmpdir()))) throw new SandboxError(`${dir} is a masked system folder: run it from a project`);
   return dir;
 }
 
@@ -222,7 +224,7 @@ export function watchClaudeJson(home: string): () => string[] {
     return () => [];
   }
   const beforeProjects = isObj(before.projects) ? before.projects : {};
-  return () => {
+  const restore = () => {
     const curSt = lstatSync(path, { throwIfNoEntry: false });
     const restoreWhole = () => {
       let kept = "";
@@ -268,6 +270,13 @@ export function watchClaudeJson(home: string): () => string[] {
     writeFileSync(tmp, JSON.stringify(after, null, 2) + "\n", { mode: beforeMode });
     renameSync(tmp, path);
     return [`${path} (guarded mcpServers/trust keys restored)`];
+  };
+  return () => {
+    try {
+      return restore();
+    } catch (err) {
+      return [`${path} (restore failed: ${(err as Error).message})`];
+    }
   };
 }
 

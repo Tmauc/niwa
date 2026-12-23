@@ -138,7 +138,8 @@ export function serve({ gate, log, port, report = () => {}, crates: cratesRegist
         if (result.checked === 0) {
           throw new HttpError(403, `mon: audit not checked (all ${result.withheld.length} package(s) are private and were not sent to npm: ${summary})`);
         }
-        headers["x-mon-audit-withheld"] = summary;
+        const message = `mon: audit incomplete: ${result.withheld.length} private package(s) not checked: ${summary}`;
+        return answer(403, message, { advisories: JSON.parse(result.answer) }, { "x-mon-audit-withheld": summary });
       }
       return new Response(result.answer, { headers });
     } finally {
@@ -202,10 +203,10 @@ export function serve({ gate, log, port, report = () => {}, crates: cratesRegist
     throw new HttpError(404, "mon: unknown path");
   }
 
-  const answer = (status: number, message: string) => {
-    // Package managers show little of an answer: npm its "error" field, pnpm and bun the status text.
+  const answer = (status: number, message: string, extra = {}, headers = {}) => {
+    // Keep the reason in JSON too: Bun.serve may replace the status text with the standard phrase.
     const statusText = message.replace(/[^\x20-\x7e]/g, "?").slice(0, 400);
-    return Response.json({ error: message }, { status, statusText });
+    return Response.json({ error: message, ...extra }, { status, statusText, headers });
   };
 
   const server = Bun.serve({

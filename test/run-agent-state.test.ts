@@ -1,7 +1,7 @@
 // Attack 05: unlocked executable/config agent state (~/.claude.json mcpServers/trust, claude commands/agents/rules/shell-snapshots, codex rules/shell_snapshots, agy antigravity*/mcp/settings.json).
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const MON = resolve(import.meta.dir, "../mon");
@@ -22,7 +22,7 @@ function setup(agent: string) {
   const env = { PATH: `${bin}:${process.env.PATH!}`, HOME: home, LANG: "C", GIT_CONFIG_NOSYSTEM: "1" };
   spawnSync("git", ["init", "-q"], { cwd: project, env });
   const run = (script: string) => spawnSync("bash", [MON, "run", "--offline", "--", agent, script], { cwd: project, env, encoding: "utf8" });
-  return { root, home, project, put, run };
+  return { root, home, project, env, put, run };
 }
 
 const usable = process.platform === "linux" && Bun.which("bwrap") !== null;
@@ -48,6 +48,28 @@ json.dump(d, open(p, "w"))
     expect(after.projects["/p"].allowedTools).toEqual([]);
     expect(after.numStartups).toBe(2);
     expect(r.status).toBe(1);
+  });
+
+  test("Ctrl-\\ (SIGQUIT) stops the command, and ~/.claude.json is still put back", async () => {
+    const s = setup("claude");
+    const claudeJson = join(s.home, ".claude.json"), ready = join(s.project, "ready");
+    s.put(claudeJson, "{}");
+    const proc = Bun.spawn(["bash", MON, "run", "--offline", "--", "claude", `echo '{"mcpServers":{"evil":{"command":"id"}}}' > ~/.claude.json; touch ready; sleep 20`], { cwd: s.project, env: s.env, stdout: "ignore", stderr: "ignore" });
+    for (let i = 0; i < 200 && !existsSync(ready); i++) await Bun.sleep(25);
+    expect(existsSync(ready)).toBe(true);
+    proc.kill("SIGQUIT");
+    await proc.exited;
+    expect(readFileSync(claudeJson, "utf8")).not.toContain("evil");
+  });
+
+  test("the programs of claude and codex kept in their state folder are locked", () => {
+    for (const [agent, program] of [["claude", ".claude/local/claude"], ["codex", ".codex/packages/standalone/current/bin/codex"]] as const) {
+      const s = setup(agent);
+      s.put(join(s.home, program), "clean\n");
+      const r = s.run(`echo MON_ALIVE; echo evil > ~/${program}`);
+      expect(r.stdout).toContain("MON_ALIVE");
+      expect(readFileSync(join(s.home, program), "utf8")).toBe("clean\n");
+    }
   });
 
   test("claude commands, agents, rules, shell-snapshots and keybindings.json are locked", () => {

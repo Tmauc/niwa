@@ -345,6 +345,32 @@ describe.skipIf(process.platform !== "darwin")("mon run (macOS Seatbelt)", () =>
     expect(inner.err, diag("inner sandbox-exec stderr should mention sandbox_apply/Operation not permitted", inner)).toMatch(/sandbox_apply|Operation not permitted/i);
   });
 
+  test("the temporary folder goes away even when the command removed the right to write in it", () => {
+    const s = setup();
+    const r = s.run('mkdir "$TMPDIR/d" && touch "$TMPDIR/d/f" && chmod 500 "$TMPDIR/d" && echo "at=$TMPDIR"', ["--offline"]);
+    const at = /at=(\/.+)/.exec(r.out)?.[1];
+    expect(at, diag("no temporary folder", r)).toContain("mon-run-");
+    expect(existsSync(at!), diag("left behind", r)).toBe(false);
+    expect(r.err, diag("nothing to complain about", r)).not.toContain("EACCES");
+  });
+
+  test("with a terminal: its own opens, another window does not, and nothing can be typed in it", async () => {
+    const s = setup();
+    // script gives each side a terminal of its own, as two windows would.
+    const other = Bun.spawn(["/usr/bin/script", "-q", "/dev/null", "/bin/sh", "-c", "tty; sleep 20"], { stdin: "ignore", stdout: "pipe" });
+    cleanups.push(() => other.kill());
+    let said = "";
+    for await (const chunk of other.stdout) if (/\/dev\/ttys\d+/.test((said += new TextDecoder().decode(chunk)))) break;
+    const window = /\/dev\/ttys\d+/.exec(said)![0];
+    const script = `echo MON_ALIVE; (: < "$(tty)") && echo OWN_OPENS; (: < ${window}) && echo OTHER_OPENS; perl -e 'print ioctl(STDIN, 0x80017472, my $c = "x") ? "TYPED" : "TYPING_REFUSED"'`;
+    const r = spawnSync("/usr/bin/script", ["-q", "/dev/null", "bash", MON, "run", "--offline", "--", "bash", "-c", script], { cwd: s.project, env: { ...s.env, MON_CWD: s.project }, encoding: "utf8", timeout: 20_000 });
+    const got = { code: r.status, out: r.stdout, err: r.stderr };
+    expect(got.out, diag("sandbox did not start in a terminal", got)).toContain("MON_ALIVE");
+    expect(got.out, diag("its own terminal must open", got)).toContain("OWN_OPENS");
+    expect(got.out, diag("another window must not open", got)).not.toContain("OTHER_OPENS");
+    expect(got.out, diag("typing in the terminal must be refused", got)).toContain("TYPING_REFUSED");
+  });
+
   test("running in ~/.local or passing --write ~/.local keeps ~/.local/bin read-only", () => {
     const s = setup();
     s.put(join(s.home, ".local/bin/tool"), "#!/bin/sh\necho clean\n");

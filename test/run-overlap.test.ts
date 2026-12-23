@@ -37,6 +37,22 @@ describe("06: masked roots and TOOLS overlap", () => {
     }
   });
 
+  // mon run does not exist on Windows, whose temporary folder is TEMP.
+  test.skipIf(process.platform === "win32")("projectOf refuses the temporary folder shared by every program of the person, not a folder inside it", () => {
+    const { root } = setup();
+    const shared = join(root, "T"), before = process.env.TMPDIR;
+    // Their own .git, else projectOf walks up to this repository.
+    mkdirSync(join(shared, "app/.git"), { recursive: true });
+    mkdirSync(join(shared, ".git"));
+    process.env.TMPDIR = shared;
+    try {
+      expect(projectOf(join(shared, "app"), join(root, "home"))).toBe(join(shared, "app"));
+      expect(() => projectOf(shared, join(root, "home"))).toThrow(SandboxError);
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before;
+    }
+  });
+
   test.skipIf(process.platform === "win32")("projectOf refuses masked system roots like /tmp, /mnt, /srv, and / (skipped on Windows: no POSIX roots)", () => {
     const s = setup();
     // macOS has no /mnt nor /srv; the names are covered by isMaskedRoot above.

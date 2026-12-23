@@ -71,6 +71,7 @@ function lastLine(path: string): string | undefined {
       const buffer = Buffer.alloc(length);
       const start = size - length;
       readSync(fd, buffer, 0, length, start);
+      if (buffer.at(-1) !== 10) throw new Error(`${path}: last line incomplete. Run mon log verify`);
       const text = buffer.toString("utf8").trimEnd();
       const nl = text.lastIndexOf("\n");
       if (nl >= 0 || start === 0 || length >= limit) return text.slice(nl + 1) || undefined;
@@ -91,6 +92,7 @@ const files = (dir: string) => [
 
 /** `maxBytes` before a rotation, `keep` rotated files. Throws when the line cannot be written. */
 export function openLog(dir = stateDir(), { maxBytes = 5 * 1024 * 1024, keep = 10, busyMs = 5000 } = {}): (d: Decision) => Entry {
+  if (!Number.isSafeInteger(keep) || keep < 0) throw new RangeError("keep: non-negative integer expected");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, CURRENT);
   // An SQLite write transaction is only used as a lock: the OS frees it if the process dies.
@@ -114,7 +116,9 @@ export function openLog(dir = stateDir(), { maxBytes = 5 * 1024 * 1024, keep = 1
   return (decision) => {
     take();
     try {
-      const newest = files(dir).at(-1);
+      // An append that ran out of space just after rotation leaves an empty current file.
+      const currentSize = statSync(path, { throwIfNoEntry: false })?.size;
+      const newest = files(dir).at(currentSize === 0 ? -2 : -1);
       const line = newest && lastLine(join(dir, newest));
       const last = line ? parseEntry(line) : undefined;
       // Never a new chain by itself: that would hide the damage.
@@ -130,10 +134,10 @@ export function openLog(dir = stateDir(), { maxBytes = 5 * 1024 * 1024, keep = 1
       }
       const body = { seq: (last?.seq ?? 0) + 1, at: new Date().toISOString(), ...decision, versions: kept.reverse(), detail: redactSecrets(decision.detail).slice(0, 2000), prev: last?.hash ?? GENESIS };
       const entry: Entry = { ...body, hash: hashOf(body) };
-      if (existsSync(path) && statSync(path).size >= maxBytes) {
+      const rotate = currentSize && currentSize >= maxBytes;
+      if (rotate) {
         const first = JSON.parse(readFileSync(path, "utf8").split("\n", 1)[0]!) as Entry;
         renameSync(path, join(dir, `decisions.${String(first.seq).padStart(12, "0")}.jsonl`));
-        for (const old of files(dir).slice(0, -keep)) rmSync(join(dir, old));
       }
       const before = statSync(path, { throwIfNoEntry: false })?.size;
       try {
@@ -142,6 +146,10 @@ export function openLog(dir = stateDir(), { maxBytes = 5 * 1024 * 1024, keep = 1
         // A full disk takes a part of the line: left there, it would stop the log for good, even with room again.
         if (existsSync(path)) truncateSync(path, before ?? 0);
         throw error;
+      }
+      // With keep=0 the previous head still has to survive a failed first append.
+      if (rotate || !currentSize) {
+        for (const old of files(dir).slice(0, -(keep + 1))) rmSync(join(dir, old));
       }
       return entry;
     } finally {

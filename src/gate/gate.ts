@@ -111,9 +111,9 @@ export function openGate({ policy: readPolicy, policyFile, osv, log, upstreams, 
       const key = [ecosystem, name, rule].join("\0");
       if (hidden.get(key) === versions.join()) continue;
       if (hidden.size > 10_000) hidden.clear();
-      hidden.set(key, versions.join());
       try {
         log({ action: "hide", ecosystem, name, versions, rule, detail: `${last.item.version}: ${last.verdict.detail}` });
+        hidden.set(key, versions.join());
       } catch {
         // Do not let a broken log turn a policy refusal into a 500.
       }
@@ -196,7 +196,10 @@ export function openGate({ policy: readPolicy, policyFile, osv, log, upstreams, 
       } catch {
         throw new UpstreamError("npm audit answer is not valid JSON");
       }
-      if (!isObject(parsed) || !Object.entries(parsed).every(([, list]) => Array.isArray(list) && list.every(isObject))) {
+      const requested = new Set(open.map(([name]) => name));
+      const advisory = (item: unknown) => isObject(item) && (Number.isInteger(item.id) || (typeof item.id === "string" && item.id.length > 0))
+        && typeof item.severity === "string" && ["low", "moderate", "high", "critical", "info"].includes(item.severity);
+      if (!isObject(parsed) || !Object.entries(parsed).every(([name, list]) => requested.has(name) && Array.isArray(list) && list.every(advisory))) {
         throw new UpstreamError("npm audit answer has an unexpected shape");
       }
       return { answer, checked: open.length, withheld };

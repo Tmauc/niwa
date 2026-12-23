@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { CRATE_NAME, NPM_NAME, PYPI_NAME } from "./gate/names";
 import { canonicalVersion } from "./gate/pep440";
 
 /** The names OSV uses, also those of the policy file and of the decision log. */
@@ -158,9 +159,17 @@ export function parsePolicy(raw: unknown): Policy {
     policy.minReleaseAgeDaysFor = Object.fromEntries(
       Object.entries(lists).map(([eco, list]) => {
         if (!isObject(list)) return fail(`${where}.${eco}`, 'object expected, such as {"@openai/codex": 1}');
+        const seen = new Map<string, string>();
         for (const [name, days] of Object.entries(list)) {
           // Without a scope, anyone may publish a new name that starts the same.
-          if (!/^(?:[^*\s]+|@[^*\s/]+\/[^*\s/]*\*)$/.test(name)) fail(`${where}.${eco}`, `${JSON.stringify(name)}: exact name, or @scope/prefix* expected`);
+          const scoped = eco === "npm" && name.startsWith("@") && name.endsWith("*");
+          const pattern = eco === "npm" ? NPM_NAME : eco === "PyPI" ? PYPI_NAME : CRATE_NAME;
+          if (!pattern.test(scoped ? name.slice(0, -1) + "x" : name) || (eco === "npm" && (name === "-" || name.length > 214))) {
+            fail(`${where}.${eco}`, `${JSON.stringify(name)}: exact package name${eco === "npm" ? " or @scope/prefix*" : ""} expected`);
+          }
+          const key = normalizeName(eco as EcosystemName, name);
+          if (seen.has(key)) fail(`${where}.${eco}`, `${name}: duplicate rule for ${seen.get(key)}`);
+          seen.set(key, name);
           integer(days, `${where}.${eco}[${JSON.stringify(name)}]`, 1, 3650);
         }
         return [eco, list];

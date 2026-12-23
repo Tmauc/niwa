@@ -156,3 +156,28 @@ describe("decision log", () => {
     }
   });
 });
+
+test("an empty current file after a failed rotation keeps the last archived head", () => {
+  const dir = tempDir();
+  const log = openLog(dir, { maxBytes: 1 });
+  log(decision(1));
+  log(decision(2));
+  writeFileSync(join(dir, "decisions.jsonl"), "");
+  expect(log(decision(3)).seq).toBe(2);
+  expect(verifyLog(dir)).toMatchObject({ ok: true, lines: 2 });
+});
+
+test("do not concatenate a new entry onto an unterminated record", () => {
+  const { dir, file } = filled(1);
+  const partial = readFileSync(file, "utf8").trimEnd();
+  writeFileSync(file, partial);
+  expect(() => openLog(dir)(decision(2))).toThrow("last line");
+  expect(readFileSync(file, "utf8")).toBe(partial);
+});
+
+test("zero archived files keeps the current log and its sequence only", () => {
+  const dir = tempDir();
+  const log = openLog(dir, { maxBytes: 1, keep: 0 });
+  for (let i = 0; i < 4; i++) log(decision(i));
+  expect(verifyLog(dir)).toMatchObject({ ok: true, lines: 1, first: 4, head: { seq: 4 } });
+});

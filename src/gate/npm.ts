@@ -2,8 +2,7 @@
 import { type Item, type Json, type Registry, isObject, objectOf } from "./registry";
 import { publicationDate } from "./verdict";
 
-/** One name, scope included; no %, no .., no leading dot. */
-export const NPM_NAME = /^(?:@[a-z0-9~_-][a-z0-9._~-]*\/)?[a-z0-9~_-][a-z0-9._~-]*$/i;
+export { NPM_NAME } from "./names";
 export const SLIM = "application/vnd.npm.install-v1+json";
 export const FULL = "application/json";
 
