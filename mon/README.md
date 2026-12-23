@@ -1,22 +1,13 @@
 # mon
 
-**Mon** (門, the gate) enforces two barriers for the suite ([niwa](https://github.com/Tmauc/niwa) checks and reports, mon blocks):
+**Mon** (門, the gate) enforces two barriers for the suite ([niwa](../niwa/README.md) checks and reports, mon blocks):
 
 1. **Package gate** (`mon serve`): a local registry proxy on `127.0.0.1` that refuses packages that are **too fresh, withdrawn or known as malware**, before a package manager can download them.
 2. **Agent guard** (`mon hook <claude|codex|antigravity>`): a `PreToolUse` hook that inspects coding-agent tool calls (shell commands and file tools) and allows or denies them with a reason the agent can act on.
 
 `mon serve` runs a registry proxy on `127.0.0.1`. Any package manager pointed at it gets the policy, whoever starts it (a person, a coding agent, a script), without any setting in the repository. No runtime dependency: Bun and this folder.
 
-## The suite
-
-Four small tools, each useful alone. No runtime dependency, no account, no service.
-
-| Tool | What it does |
-| --- | --- |
-| [niwa](https://github.com/Tmauc/niwa) (庭, the garden) | checks a machine, its coding agents and its repositories, offline, and says what drifts |
-| [ido](https://github.com/Tmauc/ido) (井戸, the well) | collects facts about the exact package versions you lock; the only one that asks the network about them |
-| **mon** (門, the gate) | refuses bad packages and dangerous agent commands before they run |
-| [teire](https://github.com/Tmauc/teire) (手入れ, the upkeep) | fixes what can be proven, and proposes it as a draft pull request |
+One of the [four tools of this repository](../README.md).
 
 ## `mon run`: the boundary
 
@@ -310,4 +301,4 @@ File checks inspect named paths and follow local symlinks, including parent link
 
 ## License
 
-[MIT](LICENSE)
+[MIT](../LICENSE)

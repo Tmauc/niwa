@@ -4,4 +4,4 @@ useDefault = true
 
 [[allowlists]]
 description = "Test fixtures"
-paths = ['''^[a-z]+/test/''']
+paths = ['''^(?:[a-z]+/)?test/''']

@@ -29,16 +29,16 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       - run: bun x tsc --noEmit
-      # Starting a process takes several times longer on Windows: 5 s a test is the limit of Bun, not a promise of niwa.
-      - run: bun test --timeout 60000
+      # Starting a process takes several times longer on Windows: 5 s a test is the limit of Bun, not a promise of these tools.
+      - run: bun test --timeout 60000 --parallel=4
       # Exit 0 or 1 (findings) is a check that worked; 3 is a kata in error on this system.
       - name: Machine kata, for real
         # Even after a failed test: each run on a system nobody has at hand must tell as much as it can.
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          launcher=./niwa
-          if [ "$RUNNER_OS" = Windows ]; then launcher=./niwa.cmd; fi
+          launcher=./niwa/niwa
+          if [ "$RUNNER_OS" = Windows ]; then launcher=./niwa/niwa.cmd; fi
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
           out="$tmp/results.json"

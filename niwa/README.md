@@ -12,16 +12,7 @@ It is for a developer who lets agents work on their machine and wants to know, o
 - **Without config**, it only inspects the machine (user config of the agents, system) and the targeted repository, and says so. With `roots`, it also checks the repositories they contain.
 - **Trusts nothing it reads**: it never loads the Bun config or `.env` of the current folder, runs git read-only with hooks, filters, fsmonitor, pager and transport disabled, and masks secrets in every text it reports.
 
-## The suite
-
-Four small tools, each useful alone. No runtime dependency, no account, no service.
-
-| Tool | What it does |
-| --- | --- |
-| **niwa** (庭, the garden) | checks a machine, its coding agents and its repositories, offline, and says what drifts |
-| [ido](https://github.com/Tmauc/ido) (井戸, the well) | collects facts about the exact package versions you lock; the only one that asks the network about them |
-| [mon](https://github.com/Tmauc/mon) (門, the gate) | refuses bad packages and dangerous agent commands before they run |
-| [teire](https://github.com/Tmauc/teire) (手入れ, the upkeep) | fixes what can be proven, and proposes it as a draft pull request |
+One of the [four tools of this repository](../README.md).
 
 ## Requirements
 
@@ -31,11 +22,12 @@ Four small tools, each useful alone. No runtime dependency, no account, no servi
 ## Installation
 
 ```bash
-git clone <this repository> niwa && cd niwa
+git clone https://github.com/Tmauc/niwa.git && cd niwa
 bun install --frozen-lockfile
+./niwa/niwa list
 ```
 
-**Always go through the `niwa` launcher** (shell script at the repository root, also the `bin` of `package.json`), never `bun src/index.ts` from a repository: Bun would read that repository's `bunfig.toml`, `tsconfig.json` and `.env`, which can run code or redirect imports. The launcher records the calling folder in `NIWA_CWD` and starts Bun from the niwa folder; relative `--repo` and `--config` are resolved from the calling folder.
+**Always go through the `niwa` launcher** (shell script of this folder, also a `bin` of `package.json`), never `bun src/index.ts` from a repository: Bun would read that repository's `bunfig.toml`, `tsconfig.json` and `.env`, which can run code or redirect imports. The launcher records the calling folder in `NIWA_CWD` and starts Bun from the niwa folder; relative `--repo` and `--config` are resolved from the calling folder.
 
 **On Windows**, use `niwa.cmd` (cmd.exe, PowerShell, Task Scheduler) or `niwa.ps1` (PowerShell, if the execution policy allows scripts): same contract as the shell launcher, for example `C:\path\to\niwa\niwa.cmd check --save` from the folder to check. What differs on Windows:
 
@@ -309,4 +301,4 @@ bun run check   # types + tests
 
 ## License
 
-[MIT](LICENSE)
+[MIT](../LICENSE)

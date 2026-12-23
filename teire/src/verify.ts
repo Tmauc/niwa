@@ -170,6 +170,7 @@ export async function verify(options: Options, environment: Env = process.env): 
     return r.stdout.trimEnd();
   };
   let temporary: string | undefined, baseTree: string | undefined, candidateTree: string | undefined, frozenCopy: string | undefined, candidateGitFile: string | undefined, niwaRepoRoot: string | undefined, patch = "";
+  const niwaDir = existsSync(o.niwa) ? dirname(realpathSync(o.niwa)) : dirname(o.niwa);
   // Commands can write in the candidate: a repointed .git would make host git run their config (filters).
   const candidateGitIntact = () => {
     const path = join(candidateTree!, ".git");
@@ -202,14 +203,13 @@ export async function verify(options: Options, environment: Env = process.env): 
     receipt.versions.git = (await run("version", ["git", "--version"])).stdout.trim() || null;
     receipt.versions.gh = (await run("version", ["gh", "--version"])).stdout.split(/\r?\n/)[0] || null;
     receipt.versions.niwa.launcherSha256 = fileHash(o.niwa);
-    const niwaDir = existsSync(o.niwa) ? dirname(realpathSync(o.niwa)) : dirname(o.niwa);
-    try { receipt.versions.niwa.version = JSON.parse(readFileSync(join(niwaDir, "package.json"), "utf8")).version ?? null; } catch { /* A custom CLI need not be a Bun package. */ }
     const niwaTop = existsSync(niwaDir) ? await git(["rev-parse", "--show-toplevel"], niwaDir, [0, 128]) : null;
     if (niwaTop?.code === 0 && niwaTop.stdout.trim()) {
       niwaRepoRoot = realpathSync(niwaTop.stdout.trim());
+      try { receipt.versions.niwa.version = JSON.parse(readFileSync(join(niwaRepoRoot, "package.json"), "utf8")).version ?? null; } catch { /* A custom CLI need not be a Bun package. */ }
       const niwaGit = await git(["rev-parse", "HEAD"], niwaRepoRoot, [0, 128]);
       receipt.versions.niwa.git = niwaGit.code === 0 ? niwaGit.stdout.trim() : null;
-      const niwaStatus = await git(["status", "--porcelain=v1"], niwaRepoRoot, [0, 128]);
+      const niwaStatus = await git(["status", "--porcelain=v1", "--", niwaDir], niwaRepoRoot, [0, 128]);
       receipt.versions.niwa.dirty = niwaStatus.code === 0 ? Boolean(niwaStatus.stdout.trim()) : null;
       if (receipt.versions.niwa.dirty) stop("niwa-dirty", "The Niwa repository has uncommitted modifications", "blocked");
       if (o.niwaSha && (!receipt.versions.niwa.git || !receipt.versions.niwa.git.toLowerCase().startsWith(o.niwaSha.toLowerCase()))) {
@@ -472,7 +472,7 @@ export async function verify(options: Options, environment: Env = process.env): 
       }
       if (niwaRepoRoot) {
         const finalNiwaGit = await git(["rev-parse", "HEAD"], niwaRepoRoot, [0, 128]);
-        const finalNiwaStatus = await git(["status", "--porcelain=v1"], niwaRepoRoot, [0, 128]);
+        const finalNiwaStatus = await git(["status", "--porcelain=v1", "--", niwaDir], niwaRepoRoot, [0, 128]);
         if (finalNiwaGit.code !== 0 || finalNiwaGit.stdout.trim() !== receipt.versions.niwa.git || finalNiwaStatus.stdout.trim()) {
           add("niwa-changed", "The Niwa repository changed during verification");
         }

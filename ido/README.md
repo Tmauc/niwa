@@ -3,21 +3,12 @@
 *ido* (井戸, "the well") collects **facts** about the exact package versions locked in your repositories: known
 advisories and malware, publication date, deprecation, withdrawal, newer majors. It writes them in one JSON file.
 
-It never judges: no "forbidden", no severity of its own. [niwa](https://github.com/Tmauc/niwa) (kata K013) reads the
+It never judges: no "forbidden", no severity of its own. [niwa](../niwa/README.md) (kata K013) reads the
 file offline and applies the rules. ido is the only one of the two that opens a connection.
 
 Zero runtime dependency, Bun 1.3.10 and TypeScript.
 
-## The suite
-
-Four small tools, each useful alone. No runtime dependency, no account, no service.
-
-| Tool | What it does |
-| --- | --- |
-| [niwa](https://github.com/Tmauc/niwa) (庭, the garden) | checks a machine, its coding agents and its repositories, offline, and says what drifts |
-| **ido** (井戸, the well) | collects facts about the exact package versions you lock; the only one that asks the network about them |
-| [mon](https://github.com/Tmauc/mon) (門, the gate) | refuses bad packages and dangerous agent commands before they run |
-| [teire](https://github.com/Tmauc/teire) (手入れ, the upkeep) | fixes what can be proven, and proposes it as a draft pull request |
+One of the [four tools of this repository](../README.md).
 
 ## Use
 
@@ -168,4 +159,4 @@ folders and GitHub, `src/collect.ts` the whole. The file format is the contract 
 
 ## License
 
-[MIT](LICENSE)
+[MIT](../LICENSE)

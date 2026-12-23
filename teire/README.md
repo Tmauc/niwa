@@ -4,32 +4,21 @@
 It is a zero-runtime-dependency Bun/TypeScript CLI designed as the fourth tool in a small security suite.
 Nothing is merged or force-pushed, and every push requires either a verified owner approval for the exact commit or a proven, non-breaking dependency bump on a reserved branch.
 
-## The suite
-
-Four small tools, each useful alone. No runtime dependency, no account, no service.
-
-| Tool | What it does |
-| --- | --- |
-| [niwa](https://github.com/Tmauc/niwa) (庭, the garden) | checks a machine, its coding agents and its repositories, offline, and says what drifts |
-| [ido](https://github.com/Tmauc/ido) (井戸, the well) | collects facts about the exact package versions you lock; the only one that asks the network about them |
-| [mon](https://github.com/Tmauc/mon) (門, the gate) | refuses bad packages and dangerous agent commands before they run |
-| **teire** (手入れ, the upkeep) | fixes what can be proven, and proposes it as a draft pull request |
+One of the [four tools of this repository](../README.md).
 
 ## Install
 
 Requires Bun **1.3.10**, Git, `niwa` (for `verify`, `fix`, `check`, `ship`, `daily`, `bump`), `ido` (for `bump`, `daily --github`, and the editor lists of `daily`), `gh` (for GitHub API/PR commands), and `bubblewrap` (`bwrap`) on Linux for sandboxed checks.
 
 ```sh
-git clone https://github.com/Tmauc/teire.git
-cd teire
+git clone https://github.com/Tmauc/niwa.git && cd niwa
 bun install --frozen-lockfile
-bun run check
-./teire --help
+./teire/teire --help
 ```
 
 Always invoke `teire` through its launcher (`./teire`, `teire.cmd`, or `teire.ps1`) so Bun starts in `teire`'s own directory with `teire`'s `bunfig.toml` and `--no-env-file`, never loading configuration from an untrusted target repository.
 
-Tests that invoke the real `niwa` CLI look for `TEIRE_TEST_NIWA` or `niwa` on `PATH`; if neither is available, those integration tests are skipped while unit and sandbox tests still run.
+Without `niwa` and `ido` in its config or on `PATH`, teire uses those of this repository. Its tests run the real `niwa`, and refuse one with uncommitted changes: commit `niwa/` first.
 
 ## Configuration
 
@@ -229,4 +218,4 @@ For a receipt with `major`, the draft PR title (`fix(deps)!: <pkg> <from> -> <to
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](../LICENSE).
