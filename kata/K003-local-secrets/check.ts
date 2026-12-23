@@ -13,7 +13,8 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Scope } from "../../src/catalog";
 import { kataParams } from "../../src/catalog";
 import { type Env, type Outcome, finding, git, lstat, main, read, realPath, rel, run, scopeOf, which, within } from "../../src/kit";
-import type { Finding } from "../../src/run";
+import { type Finding, plural } from "../../src/run";
+import { type LineSpan, type TestGroup, classifyTestGroup, inSpans, isTestPath, rustCfgTestSpans } from "./classify";
 
 export interface Params {
   productionPatterns: string[];
@@ -21,7 +22,22 @@ export interface Params {
 
 export const DEFAULTS = kataParams<Params>(import.meta.dir);
 
-type Leak = { RuleID?: string; Description?: string; File?: string; StartLine?: number; Fingerprint?: string; Secret?: string };
+type Leak = { RuleID?: string; Description?: string; File?: string; StartLine?: number; EndLine?: number; Fingerprint?: string; Secret?: string };
+type ClassifiedLeak = { path: string; leak: Leak; group?: TestGroup };
+
+const MAX_RUST_BYTES = 2 * 1024 * 1024;
+const LISTED_FILES = 5;
+const TEST_GROUPS: readonly TestGroup[] = ["generic-api-key", "private-key-stub"];
+
+const GROUP_REASON: Record<TestGroup, string> = {
+  "generic-api-key": "generic-api-key, test code, no provider prefix",
+  "private-key-stub": "private-key, test code, no plausible key body",
+};
+
+const listed = (items: string[], max = LISTED_FILES) =>
+  `${items.slice(0, max).join(", ")}${items.length > max ? ` and ${items.length - max} more` : ""}`;
+
+const matchesText = (n: number) => `${n} ${n === 1 ? "match" : "matches"}`;
 
 /** Beyond, the findings have no fingerprint (an ignore cannot name them one by one): ~40 ms each, within the runner's 60 s. */
 const MAX_FINGERPRINTS = 100;
@@ -95,11 +111,12 @@ function isLeak(value: unknown): value is Leak {
   const leak = value as Leak;
   return typeof leak.RuleID === "string" && typeof leak.File === "string"
     && [leak.Secret, leak.Description, leak.Fingerprint].every((v) => v === undefined || typeof v === "string")
-    && (leak.StartLine === undefined || Number.isInteger(leak.StartLine));
+    && (leak.StartLine === undefined || Number.isInteger(leak.StartLine))
+    && (leak.EndLine === undefined || Number.isInteger(leak.EndLine));
 }
 
 /** Never save or echo the report, including on parse errors and process failure. */
-function leaksOf(dir: string, env: Env): { path: string; leak: Leak }[] {
+function leaksOf(dir: string, env: Env): ClassifiedLeak[] {
   const out = mkdtempSync(join(tmpdir(), "niwa-gitleaks-"));
   const tree = join(out, "tree");
   const cleanup = () => rmSync(out, { recursive: true, force: true });
@@ -130,7 +147,24 @@ function leaksOf(dir: string, env: Env): { path: string; leak: Leak }[] {
       throw new Error("gitleaks: unreadable JSON report");
     }
     if (!Array.isArray(leaks) || !leaks.every(isLeak)) throw new Error("gitleaks: unexpected report (list of findings expected)");
-    return leaks.map((leak) => ({ path: rel(tree, resolve(tree, leak.File ?? "")), leak }));
+    const rustSpans = new Map<string, LineSpan[]>();
+    const spansFor = (resolved: string): LineSpan[] => {
+      let cached = rustSpans.get(resolved);
+      if (cached === undefined) {
+        const source = within(resolved, tree) ? read(resolved, MAX_RUST_BYTES) : undefined;
+        cached = source !== undefined ? rustCfgTestSpans(source) : [];
+        rustSpans.set(resolved, cached);
+      }
+      return cached;
+    };
+    return leaks.map((leak) => {
+      const resolved = resolve(tree, leak.File ?? "");
+      const path = rel(tree, resolved);
+      const id = leak.RuleID ?? "?";
+      const inTestCode = isTestPath(path) || (path.endsWith(".rs") && (id === "generic-api-key" || id === "private-key") && inSpans(spansFor(resolved), leak.StartLine, leak.EndLine));
+      const group = classifyTestGroup(id, leak.Secret, inTestCode);
+      return { path, leak, ...(group ? { group } : {}) };
+    });
   } finally {
     process.off("SIGINT", onInt);
     process.off("SIGTERM", onTerm);
@@ -141,17 +175,41 @@ function leaksOf(dir: string, env: Env): { path: string; leak: Leak }[] {
 function gitleaks(dir: string, env: Env): Outcome {
   if (!which("gitleaks", env)) return { skip: "gitleaks missing: install it (brew install gitleaks, or a release from https://github.com/gitleaks/gitleaks) to search repositories for secrets" };
   const fingerprint = fingerprinter();
-  return leaksOf(dir, env).map(({ path, leak: l }) => {
+  const out: Finding[] = [];
+  const grouped = new Map<TestGroup, ClassifiedLeak[]>();
+  for (const entry of leaksOf(dir, env)) {
+    if (entry.group) {
+      const bucket = grouped.get(entry.group) ?? [];
+      bucket.push(entry);
+      grouped.set(entry.group, bucket);
+      continue;
+    }
+    const { path, leak: l } = entry;
     const mask = (text: string) => l.Secret ? text.replaceAll(l.Secret, "***") : text;
     const id = l.RuleID ?? "?";
     const print = l.Secret ? fingerprint(id, path, l.Secret) : undefined;
-    return {
+    out.push({
       ...finding("SECRET", "high",
         `probable secret (gitleaks ${mask(id)}: ${mask(l.Description ?? "")}): remove it from the file and read it from the environment; if it was committed or shared, revoke it. False positive: add "${mask(l.Fingerprint ?? "")}" to .gitleaksignore${print ? `, or ignore fingerprint ${print} in the niwa config` : ""}.`,
         mask(path), mask(id), l.StartLine),
       ...(print ? { fingerprint: print } : {}),
-    };
-  });
+    });
+  }
+  for (const group of TEST_GROUPS) {
+    const entries = grouped.get(group);
+    if (!entries || entries.length === 0) continue;
+    const secrets = [...new Set(entries.map((e) => e.leak.Secret).filter((s): s is string => Boolean(s)))];
+    const maskAll = (text: string) => secrets.reduce((acc, s) => acc.replaceAll(s, "***"), text);
+    const files = [...new Set(entries.map((e) => maskAll(e.path)))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    out.push(finding(
+      "SECRET-TEST",
+      "low",
+      `${matchesText(entries.length)} in ${plural(files.length, "file")} (${GROUP_REASON[group]}): ${listed(files)}. Check with \`gitleaks dir <file> --redact\`. Ignore group: rule "SECRET-TEST", id "${group}".`,
+      undefined,
+      group,
+    ));
+  }
+  return out;
 }
 
 /** A pattern as a whole word: no letter or digit before it, no letter after it (prod01 and eu-prod1 are production, products is not). */

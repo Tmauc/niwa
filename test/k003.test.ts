@@ -3,8 +3,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { DEFAULTS, check } from "../kata/K003-local-secrets/check";
+import { classifyTestGroup, hasPlausiblePrivateKeyBody, inSpans, isTestPath, looksLikeProviderSecret, rustCfgTestSpans } from "../kata/K003-local-secrets/classify";
 import { applyIgnores } from "../src/config";
-import { interpret } from "../src/run";
+import { diffRuns, type Run } from "../src/history";
+import { interpret, perimeter } from "../src/run";
+import { loadCatalog } from "../src/catalog";
 import { WINDOWS, cli, git, repo, tempDir, tree } from "./helpers";
 
 /** A folder of fake commands, as the only PATH. */
@@ -222,6 +225,268 @@ describe("K003: a hostile index or working tree", () => {
     Bun.spawnSync(["mkfifo", join(rb, "pipes", "fifo")]);
     expect(seen(rb)).toContain("Foo.ts");
     expect(seen(rb)).not.toContain(join("pipes", "fifo"));
+  });
+});
+
+describe("K003 classification (test code, rule and content shape)", () => {
+  // Fabricated values built at run time so niwa's own repo stays clean under gitleaks and K003.
+  const makeGeneric = () => `fake_${randomBytes(14).toString("hex")}`;
+  const makeGhPat = () => ["gh", "p_"].join("") + randomBytes(27).toString("base64").replace(/[^0-9a-zA-Z]/g, "").padEnd(36, "q").slice(0, 36);
+  const makeStripeLive = () => ["sk", "live", randomBytes(16).toString("hex")].join("_");
+  const makeAwsKey = () => ["AK", "IA"].join("") + randomBytes(12).toString("hex").toUpperCase().slice(0, 16);
+  const makePemHeader = (kind = "") => `-----BEGIN ${kind}PRIVATE KEY-----`;
+  const makePemEnd = (kind = "") => `-----END ${kind}PRIVATE KEY-----`;
+  const makePlausiblePem = () => {
+    const body = randomBytes(96).toString("base64").match(/.{1,64}/g)!.join("\n");
+    return `${makePemHeader()}\n${body}\n${makePemEnd()}`;
+  };
+
+  test("isTestPath covers common JS/TS, Python, Rust, Go, Java, PHP, and Ruby conventions without matching ambiguous paths", () => {
+    for (const p of [
+      "tests/auth.rs",
+      "backend-rs/tests/integration/db.rs",
+      "src/__tests__/app.tsx",
+      "src/test/java/App.java",
+      "spec/models/user_spec.rb",
+      "pkg/testdata/sample.json",
+      "src/__mocks__/api.ts",
+      "src/__fixtures__/data.ts",
+      "frontend/src/snippets.test.ts",
+      "frontend/src/Section.test.tsx",
+      "frontend/src/app.spec.mjs",
+      "frontend/src/app.test.cjs",
+      "services/auth/test_accounts.py",
+      "services/auth/accounts_test.py",
+      "services/auth/conftest.py",
+      "internal/auth/service_test.go",
+      "src/main/AuthTest.java",
+      "src/main/AuthTests.java",
+      "src/main/TestAuth.java",
+      "src/AuthTest.php",
+      "src/TestAuth.php",
+      "lib/user_spec.rb",
+      "lib/user_test.rb",
+      "lib/test_user.rb",
+    ]) {
+      expect(isTestPath(p), p).toBe(true);
+    }
+    for (const p of [
+      "src/app.ts",
+      "backend-rs/contract/scenarios/sync_wise.ts",
+      "backend-rs/src/setup_auth/enable_banking.rs",
+      "src/fixtures/seed.ts",
+      "src/attest.ts",
+      "src/contest.py",
+      "src/Latest.java",
+      "src/Contest.java",
+      "src/Contest.php",
+      "src/testing/helper.ts",
+      "src/test.ts",
+      "docs/guide.md",
+      "examples/demo.ts",
+    ]) {
+      expect(isTestPath(p), p).toBe(false);
+    }
+  });
+
+  test("hasPlausiblePrivateKeyBody separates header/stub false positives from plausible keys", () => {
+    expect(hasPlausiblePrivateKeyBody(`${makePemHeader("RSA ")}\nabc\n${makePemEnd("RSA ")}`)).toBe(false);
+    expect(hasPlausiblePrivateKeyBody(`${makePemHeader("RSA ")}\") {\n  return Err(\"x\");\n}\nif (!s.contains(\"${makePemHeader()}`)).toBe(false);
+    expect(hasPlausiblePrivateKeyBody(`${makePemHeader()}\n${"x".repeat(64)}\n${makePemEnd()}`)).toBe(false);
+    expect(hasPlausiblePrivateKeyBody(makePlausiblePem())).toBe(true);
+    expect(hasPlausiblePrivateKeyBody(makePlausiblePem().replaceAll("\n", "\\n"))).toBe(true);
+    // Truncated real key (no END line) before another BEGIN header still counts as plausible.
+    const truncated = `${makePemHeader()}\n${randomBytes(48).toString("base64")}\nconst x = 1;\n${makePemHeader()}`;
+    expect(hasPlausiblePrivateKeyBody(truncated)).toBe(true);
+    // Unrecognized format without BEGIN header fails closed.
+    expect(hasPlausiblePrivateKeyBody("opaque-key-material")).toBe(true);
+  });
+
+  test("classifyTestGroup keeps provider rules, provider shapes, plausible keys, missing secrets, and non-test code high", () => {
+    expect(classifyTestGroup("generic-api-key", makeGeneric(), true)).toBe("generic-api-key");
+    expect(classifyTestGroup("generic-api-key", makeGeneric(), false)).toBeUndefined();
+    expect(classifyTestGroup("generic-api-key", undefined, true)).toBeUndefined();
+    expect(classifyTestGroup("generic-api-key", makeGhPat(), true)).toBeUndefined();
+    expect(classifyTestGroup("generic-api-key", makeStripeLive(), true)).toBeUndefined();
+    expect(classifyTestGroup("generic-api-key", makeAwsKey(), true)).toBeUndefined();
+    expect(looksLikeProviderSecret(makeGeneric())).toBe(false);
+    expect(looksLikeProviderSecret(makeGhPat())).toBe(true);
+    expect(looksLikeProviderSecret(makePlausiblePem())).toBe(true);
+    expect(classifyTestGroup("private-key", `${makePemHeader()}\nabc\n${makePemEnd()}`, true)).toBe("private-key-stub");
+    expect(classifyTestGroup("private-key", `${makePemHeader()}\nabc\n${makePemEnd()}`, false)).toBeUndefined();
+    expect(classifyTestGroup("private-key", makePlausiblePem(), true)).toBeUndefined();
+    expect(classifyTestGroup("private-key", undefined, true)).toBeUndefined();
+    for (const rule of ["github-pat", "aws-access-token", "stripe-access-token", "jwt", "pkcs12-file", "curl-auth-user", "custom-rule"]) {
+      expect(classifyTestGroup(rule, makeGeneric(), true), rule).toBeUndefined();
+    }
+  });
+
+  test("rustCfgTestSpans finds inline #[cfg(test)] modules and rejects decoys, non-modules, and out-of-scope lines", () => {
+    const src = [
+      "fn prod() {",
+      '  let s = "#[cfg(test)]";',
+      '  let r = r#"#[cfg(test)] mod decoy {}"#;',
+      "  // #[cfg(test)] mod commented {}",
+      "  /* outer /* inner } */ #[cfg(test)] mod block_commented {} */",
+      "}",
+      "#[cfg(test)]",
+      "const NOT_A_MOD: &str = \"x\";",
+      "#[cfg(test)]",
+      "pub fn helper() { let _ = 1; }",
+      "#[cfg(test)]",
+      "mod external;",
+      "#[cfg(test)]",
+      "#[allow(dead_code)]",
+      "/// unit tests",
+      "pub(crate) mod tests {",
+      '  let close = "}";',
+      "  let k = 1;",
+      "}",
+      "const AFTER_TESTS: &str = \"prod\";",
+      "#[cfg(not(test))]",
+      "mod not_tests {",
+      "  let p = 1;",
+      "}",
+    ].join("\n");
+    const spans = rustCfgTestSpans(src);
+    expect(spans).toEqual([{ startLine: 13, endLine: 19 }]);
+    expect(inSpans(spans, 18, 18)).toBe(true);
+    expect(inSpans(spans, 2, 2)).toBe(false);
+    expect(inSpans(spans, 8, 8)).toBe(false);
+    expect(inSpans(spans, 10, 10)).toBe(false);
+    expect(inSpans(spans, 20, 20)).toBe(false);
+    // A match spanning past the closing brace is NOT test code (fail-closed).
+    expect(inSpans(spans, 18, 20)).toBe(false);
+    // Unclosed module fails closed.
+    expect(rustCfgTestSpans("#[cfg(test)]\nmod broken {\n  let x = 1;\n")).toEqual([]);
+  });
+
+  withFakes("groups test-code generic matches once per group with no secret leaked, and supports group ignores", () => {
+    const [s1, s2, s3] = [makeGeneric(), makeGeneric(), makeGeneric()];
+    const realKey = makePlausiblePem();
+    const gh = makeGhPat();
+    const leaks = [
+      { RuleID: "generic-api-key", Description: "Generic API Key", File: `tests/${s1}.test.ts`, StartLine: 2, EndLine: 2, Secret: s1 },
+      { RuleID: "generic-api-key", Description: "Generic API Key", File: "src/app.test.tsx", StartLine: 4, EndLine: 4, Secret: s2 },
+      { RuleID: "generic-api-key", Description: "Generic API Key", File: "src/prod.ts", StartLine: 7, EndLine: 7, Secret: s3 },
+      { RuleID: "private-key", Description: "Private Key", File: "tests/stub.rs", StartLine: 1, EndLine: 3, Secret: `${makePemHeader()}\nabc\n${makePemEnd()}` },
+      { RuleID: "private-key", Description: "Private Key", File: "tests/real_key.pem", StartLine: 1, EndLine: 5, Secret: realKey },
+      { RuleID: "github-pat", Description: "GitHub PAT", File: "tests/gh.test.ts", StartLine: 1, EndLine: 1, Secret: gh },
+    ];
+    const dir = repo({ "tests/stub.rs": "x", "src/prod.ts": "x" });
+    const out = check(dir, "repo", DEFAULTS, { PATH: withGit(bin({ gitleaks: `printf '%s' ${JSON.stringify(JSON.stringify(leaks))}` })) });
+    if (!Array.isArray(out)) throw new Error("expected findings");
+    const serialized = JSON.stringify(out);
+    for (const secret of [s1, s2, s3, gh, realKey.split("\n")[1]!]) {
+      expect(serialized).not.toContain(secret);
+    }
+    const highs = out.filter((f) => f.severity === "high");
+    const lows = out.filter((f) => f.severity === "low");
+    expect(highs.map((f) => [f.rule, f.path, f.id])).toEqual([
+      ["SECRET", "src/prod.ts", "generic-api-key"],
+      ["SECRET", "tests/real_key.pem", "private-key"],
+      ["SECRET", "tests/gh.test.ts", "github-pat"],
+    ]);
+    expect(lows.map((f) => [f.rule, f.id])).toEqual([
+      ["SECRET-TEST", "generic-api-key"],
+      ["SECRET-TEST", "private-key-stub"],
+    ]);
+    expect(lows[0]!.message).toContain("2 matches in 2 files");
+    expect(lows[0]!.message).toContain("gitleaks dir <file> --redact");
+    expect(lows[0]!.message).toContain('id "generic-api-key"');
+    expect(lows[1]!.message).toContain("1 match in 1 file");
+    expect(lows[1]!.message).toContain("tests/stub.rs");
+
+    // Old SECRET ignores do not hide SECRET-TEST; stable rule+id ignore hides only the named group.
+    const result = interpret("K003", dir, "github.com/acme/app", 0, JSON.stringify(out), "");
+    expect(applyIgnores(result, [{ kata: "K003", rule: "SECRET", path: "tests", reason: "old" }]).findings.filter((f) => f.rule === "SECRET-TEST")).toHaveLength(2);
+    const afterGroupIgnore = applyIgnores(result, [{ kata: "K003", rule: "SECRET-TEST", id: "generic-api-key", reason: "known fake test keys" }]);
+    expect(afterGroupIgnore.findings.filter((f) => f.rule === "SECRET-TEST").map((f) => f.id)).toEqual(["private-key-stub"]);
+    expect(afterGroupIgnore.findings.filter((f) => f.rule === "SECRET")).toHaveLength(3);
+  });
+
+  // Real gitleaks test: verifies end-to-end Rust #[cfg(test)] detection, provider-key staying high, and zero leaks.
+  test.skipIf(!Bun.which("gitleaks"))("real gitleaks: generic match in Rust #[cfg(test)] is grouped low, match after } and provider key in test stay high", () => {
+    const fakeVal = () => `k${randomBytes(24).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 28)}Z9`;
+    const [inTest, afterTest, gh] = [fakeVal(), fakeVal(), makeGhPat()];
+    const dir = repo({
+      "src/lib.rs": [
+        "pub fn ok() -> i32 { 1 }",
+        "#[cfg(test)]",
+        "mod tests {",
+        `    let api_key = "${inTest}";`,
+        "    #[test] fn t() { assert!(!api_key.is_empty()); }",
+        "}",
+        "pub fn prod() -> &'static str {",
+        `    let api_key = "${afterTest}";`,
+        "    api_key",
+        "}",
+      ].join("\n"),
+      "tests/leak.test.ts": `export const token = "${gh}";\n`,
+    });
+    const out = check(dir, "repo", DEFAULTS, { PATH: process.env.PATH });
+    if (!Array.isArray(out)) throw new Error("expected findings");
+    const serialized = JSON.stringify(out);
+    for (const secret of [inTest, afterTest, gh]) expect(serialized).not.toContain(secret);
+    expect(out.filter((f) => f.rule === "SECRET" && f.severity === "high").map((f) => [f.path, f.id]).sort()).toEqual([
+      ["src/lib.rs", "generic-api-key"],
+      ["tests/leak.test.ts", "github-pat"],
+    ]);
+    expect(out.filter((f) => f.rule === "SECRET-TEST" && f.severity === "low").map((f) => f.id)).toEqual(["generic-api-key"]);
+  });
+
+  test("niwa diff between a pre-grouping run and a post-grouping run never marks a vanished SECRET as resolved", () => {
+    const k003 = loadCatalog().find((k) => k.id === "K003")!;
+    const oldPerimeter = "0000000000000000";
+    const newPerimeter = perimeter(k003, k003.params, "repo");
+    expect(newPerimeter).not.toBe(oldPerimeter);
+    const before: Run = {
+      schema: 1,
+      id: "2026-12-22T09-00-00-000Z",
+      date: "2026-12-22T09:00:00.000Z",
+      results: [{
+        kata: "K003",
+        target: "/r",
+        identity: "github.com/acme/app",
+        scope: "repo",
+        perimeter: oldPerimeter,
+        status: "findings",
+        findings: [
+          { rule: "SECRET", severity: "high", path: "tests/a.test.ts", id: "generic-api-key", message: "m", key: "github.com/acme/app|K003|SECRET|tests/a.test.ts|generic-api-key" },
+          { rule: "SECRET", severity: "high", path: "src/real.ts", id: "github-pat", message: "m", key: "github.com/acme/app|K003|SECRET|src/real.ts|github-pat" },
+        ],
+      }],
+    };
+    const after: Run = {
+      schema: 1,
+      id: "2026-12-23T09-00-00-000Z",
+      date: "2026-12-23T09:00:00.000Z",
+      results: [{
+        kata: "K003",
+        target: "/r",
+        identity: "github.com/acme/app",
+        scope: "repo",
+        perimeter: newPerimeter,
+        status: "findings",
+        findings: [
+          { rule: "SECRET", severity: "high", path: "src/real.ts", id: "github-pat", message: "m", key: "github.com/acme/app|K003|SECRET|src/real.ts|github-pat" },
+          { rule: "SECRET-TEST", severity: "low", id: "generic-api-key", message: "m", key: "github.com/acme/app|K003|SECRET-TEST||generic-api-key" },
+        ],
+      }],
+    };
+    const d = diffRuns(before, after);
+    expect(d.resolved).toEqual([]);
+    expect(d.notRechecked.map((f) => f.key)).toEqual(["github.com/acme/app|K003|SECRET|tests/a.test.ts|generic-api-key"]);
+    expect(d.persisting.map((f) => f.key)).toEqual(["github.com/acme/app|K003|SECRET|src/real.ts|github-pat"]);
+    expect(d.configChanges).toEqual([{ kata: "K003" }]);
+    // Two post-grouping runs share the same perimeter, so a real fix is resolved normally.
+    const fixed: Run = {
+      ...after,
+      id: "2026-12-24T09-00-00-000Z",
+      date: "2026-12-24T09:00:00.000Z",
+      results: [{ ...after.results[0]!, findings: [after.results[0]!.findings[1]!] }],
+    };
+    expect(diffRuns(after, fixed).resolved.map((f) => f.key)).toEqual(["github.com/acme/app|K003|SECRET|src/real.ts|github-pat"]);
   });
 });
 
