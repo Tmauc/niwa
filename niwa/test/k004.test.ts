@@ -76,7 +76,8 @@ describe("K004 repo-hygiene", () => {
     commits(alone, 9);
     expect(severity(alone)).toEqual(["NO-REMOTE high"]);
     expect(check(alone, DEFAULTS, gitEnv, LATER)[0]?.message).toContain("10 commits");
-    expect(severity(repo())).toEqual(["NO-REMOTE medium"]); // no commit yet
+    expect(severity(repo())).toEqual(["NO-REMOTE medium"]);
+    expect(check(repo())[0]!.message).toContain("(no commit yet)");
   });
 
   test("NO-REMOTE: no remote at all, and no branch rule then", () => {

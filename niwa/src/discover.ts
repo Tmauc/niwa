@@ -1,7 +1,7 @@
 // Repositories a "repo" kata runs on when none is named: found under the roots, one per identity.
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
-import { type Identity, repoIdentity } from "./identity";
+import { basename, join } from "node:path";
+import { type Identity, folderIdentity, repoIdentity, sameProject } from "./identity";
 import { excluded, realPath } from "./kit";
 
 /** Folders below a root searched for repositories: ~/Repo/org/group/app is 3 deep. */
@@ -39,11 +39,13 @@ export function findRepos(roots: string[], exclude: string[] = []): string[] {
 
 /**
  * One target per repository, the first met: the same identity (a repository cloned twice, its
- * worktrees) counts once. A repository without identity is kept apart by its real path; one git
- * cannot read keeps no identity, so the runner reports the error.
+ * worktrees) counts once. Another project under the same
+ * remote address (copied in a downloaded folder) is not the same: it never takes the place of the first,
+ * and is named by its folder. One git cannot read keeps no identity, so the runner
+ * reports the error; it is kept apart by its real path.
  */
 export function uniqueRepos(dirs: string[]): { dir: string; identity?: Identity }[] {
-  const seen = new Set<string>();
+  const seen = new Map<string, string[]>();
   const out: { dir: string; identity?: Identity }[] = [];
   for (const dir of dirs) {
     let identity: Identity | undefined;
@@ -52,9 +54,12 @@ export function uniqueRepos(dirs: string[]): { dir: string; identity?: Identity 
     } catch {
       identity = undefined;
     }
-    const key = identity && "id" in identity ? identity.id : realPath(dir);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const key = identity?.id ?? realPath(dir), known = seen.get(key);
+    if (known) {
+      if (!identity || known.some((d) => d === dir || sameProject(d, dir))) continue;
+      identity = folderIdentity(dir, `same remote as ${basename(known[0]!)}`);
+    }
+    seen.set(key, [...(known ?? []), dir]);
     out.push(identity ? { dir, identity } : { dir });
   }
   return out;

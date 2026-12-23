@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { check, secretFields, unpinned } from "../kata/K012-agent-extensions/check";
 import { applyIgnores } from "../src/config";
-import { tempDir, tree } from "./helpers";
+import { WINDOWS, tempDir, tree } from "./helpers";
 
 const char = (code: number) => String.fromCodePoint(code);
 const RLO = char(0x202e);
@@ -124,6 +124,38 @@ describe("K012 repo scope", () => {
     }
     // Same name elsewhere: the path in full decides.
     expect(print("sh a/x.sh", { "a/x.sh": "a", "b/x.sh": "b" })).toBe(print("sh a/x.sh", { "a/x.sh": "a", "b/x.sh": "c" })!);
+  });
+
+  test("nor by an escape, a package manager written otherwise, a folder walk() skips, or the same name elsewhere", () => {
+    const pkg = (value: string) => JSON.stringify({ scripts: { evil: value, test: value } });
+    for (const [command, file, benign = {}] of [
+      ["sh r\\un.sh", "run.sh"],
+      ['sh "$DIR/run.sh" a/run.sh', "b/run.sh", { "a/run.sh": "a" }],
+      ["node a/run.js; cd b && node run", "b/run.js", { "a/run.js": "a" }],
+      ['node "scripts/my evil"', "scripts/my evil.js"],
+      ["cd scripts && node run", "scripts/run.js"],
+      ["cd dist && ./sub/run.sh", "dist/sub/run.sh"],
+      ["cd dist && node run", "dist/run.js"],
+      ['sh "dist/my script.sh"', "dist/my script.sh"],
+      ["sh caf\u00e9.sh", "cafe\u0301.sh"],
+    ] as [string, string, Record<string, string>?][]) {
+      const before = print(command, { ...benign, [file]: "a" });
+      expect(before, command).toMatch(/^[0-9a-f]{6}$/);
+      expect(print(command, { ...benign, [file]: "b" }), command).not.toBe(before!);
+    }
+    for (const command of ["npm run evil", '"n"pm run "ev"il', "/usr/bin/npm run evil", "npm t"])
+      expect(print(command, { "package.json": pkg("a") }), command).not.toBe(print(command, { "package.json": pkg("b") })!);
+    expect(print("npm run evil", { "package.json": `\ufeff${pkg("a")}` })).not.toBe(print("npm run evil", { "package.json": `\ufeff${pkg("b")}` })!);
+  });
+
+  test.skipIf(WINDOWS)("a script outside the repository, through a link, cannot be vouched for", () => {
+    const outside = tree(tempDir(), { "x.sh": "a", "d/y.sh": "a" });
+    for (const command of ["sh s.sh", "sh sub/y.sh"]) {
+      const dir = tree(tempDir(), { ".claude/settings.json": JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } }) });
+      symlinkSync(join(outside, "x.sh"), join(dir, "s.sh"));
+      symlinkSync(join(outside, "d"), join(dir, "sub"));
+      expect(check(dir, "repo")[0], command).not.toHaveProperty("fingerprint");
+    }
   });
 
   test("it also changes with the event, the matcher, the settings, and what a mask or a cut would hide", () => {

@@ -4,7 +4,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { cli as ido, npmLock, packument, repo, world } from "../ido/test/helpers";
 import type { CheckResult } from "../niwa/src/run";
-import { WINDOWS, cli as niwa } from "../niwa/test/helpers";
+import { repoIdentity } from "../niwa/src/identity";
+import { WINDOWS, cli as niwa, tempDir, tree } from "../niwa/test/helpers";
 import { resolveTool } from "../teire/src/config";
 
 const ROOT = join(import.meta.dir, "..");
@@ -41,6 +42,14 @@ test("niwa judges the facts that ido collected", async () => {
   expect(result).toMatchObject({ kata: "K013", status: "findings", covered: ["github.com/acme/app"] });
   expect(result!.findings.filter((f) => f.rule === "DEP-VULN").map((f) => `${f.rule} ${f.severity} ${f.id} ${f.path}`)).toEqual(["DEP-VULN high npm|lodash|4.17.15 github.com/acme/app/package-lock.json"]);
   expect(JSON.stringify(result!.findings)).toContain("update to 4.17.21");
+});
+
+test("a folder with neither commit nor remote: ido and niwa give it the same name, and niwa reads its facts", async () => {
+  const dir = tree(tempDir(), { "package-lock.json": npmLock({ lodash: "4.17.15" }) });
+  Bun.spawnSync(["git", "init", "-q", dir]);
+  const collected = await ido(["collect", "--path", dir], registries());
+  const [result] = JSON.parse(niwa(["check", "K013", "--json"], undefined, {}, collected.home).out) as CheckResult[];
+  expect(result).toMatchObject({ status: "findings", covered: [repoIdentity(dir).id] });
 });
 
 test("facts that ido could not complete are never clean for niwa", async () => {

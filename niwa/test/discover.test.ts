@@ -7,8 +7,9 @@ import { cli, git, repo, slashes, tempDir, tree } from "./helpers";
 /** a and b: two clones of one remote; c: local, with a worktree wt and a nested repository; d, e: never entered. */
 function roots() {
   const root = tempDir();
-  repo({ "x.txt": "x" }, "git@github.com:acme/app.git", join(root, "a"));
-  repo({ "x.txt": "x" }, "https://github.com/acme/app.git", join(root, "group", "b"));
+  const a = repo({ "x.txt": "x" }, "git@github.com:acme/app.git", join(root, "a"));
+  git(a, "clone", "-q", a, join(root, "group", "b"));
+  git(join(root, "group", "b"), "remote", "set-url", "origin", "https://github.com/acme/app.git");
   const c = repo({ "y.txt": "y" }, undefined, join(root, "c"));
   repo({ "z.txt": "z" }, undefined, join(c, "nested"));
   git(c, "worktree", "add", "-q", join(root, "wt"), "-b", "wt");
@@ -39,6 +40,18 @@ describe("repository discovery", () => {
     const text = cli(["check", "K004", "--config", config], tempDir()).out;
     expect(text).toContain("K004 Repository hygiene: uncommitted or unpushed work, detached HEAD, repository without remote: 2 targets (1: medium 1)");
     expect(text).toContain("    1 compliant");
+  });
+
+  test("another project under a copied remote address does not hide the real one", () => {
+    const root = tempDir(), at = (name: string) => join(root, name);
+    const real = repo({ a: "real" }, "https://github.com/acme/app.git", at("real"));
+    repo({ a: "evil" }, "https://github.com/acme/app.git", at("aaa-evil"));
+    git(real, "clone", "-q", real, at("zzz-clone"));
+    git(at("zzz-clone"), "remote", "set-url", "origin", "https://github.com/acme/app.git");
+    const found = uniqueRepos(findRepos([root]));
+    expect(found.map((r) => r.dir.slice(root.length + 1))).toContain("real");
+    expect(found).toHaveLength(2);
+    expect(found[1]!.identity).toMatchObject({ id: expect.stringMatching(/^path:/), label: expect.stringContaining("same remote as aaa-evil") });
   });
 
   test("a kata of both scopes runs on the machine, then on each repository", () => {

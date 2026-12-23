@@ -71,11 +71,11 @@ export interface Facts {
 const ISO = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
 /** Control, bidi, zero-width, tag and variation-selector-supplement characters (same set as src/redact.ts). */
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/u;
-/** An identity of src/identity.ts: host/path in lower case, or local:<root commit>. */
-const IDENTITY = /^(?:[a-z0-9.-]+\/[^\s|@:]+|local:[0-9a-f]{12})$/;
+/** An identity of src/identity.ts: host/path in lower case, local:<root commit> or path:<hash of the folder>. */
+const IDENTITY = /^(?:[a-z0-9.-]+\/[^\s|@:]+|(?:local|path):[0-9a-f]{12})$/;
 const validIdentity = (id: string): boolean => {
   if (!IDENTITY.test(id) || CONTROL.test(id)) return false;
-  if (id.startsWith("local:")) return true;
+  if (/^(?:local|path):/.test(id)) return true;
   const path = id.slice(id.indexOf("/") + 1);
   return path.split("/").every((seg) => seg !== "" && seg !== "." && seg !== "..");
 };

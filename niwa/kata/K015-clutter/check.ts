@@ -599,8 +599,7 @@ function findArtifactDirs(repo: string, maxDepth = ARTIFACT_SEARCH_DEPTH): strin
 
 function repoLabelAndId(repo: string, home: string): { id: string; label: string } {
   try {
-    const ident = repoIdentity(repo);
-    if ("id" in ident) return { id: ident.id, label: ident.label };
+    return repoIdentity(repo);
   } catch {
     // Fall back to relative path when identity cannot be read.
   }
