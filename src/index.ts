@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { type Kata, findKata, loadCatalog } from "./catalog";
 import { type Config, ConfigError, applyIgnores, configPath, loadConfig } from "./config";
 import { findRepos, uniqueRepos } from "./discover";
+import { Originals, loadForks } from "./forks";
 import { ignoredOfRun, loadFleetSource, mergeFleet, olderRuns } from "./fleet";
 import { HistoryError, diffExitCode, diffRuns, formatDiff, listRuns, loadRun, reportMarkdown, runsDir, saveRun } from "./history";
 import { reportHtml } from "./html";
@@ -113,6 +114,7 @@ function printResult(head: string, result: CheckResult, verbose: boolean, inKata
     if (files.length > most.length) log(`      … and ${files.length - most.length} more`);
     log(`    ${notDetailed(hidden)}`);
   }
+  if (result.original) log(`    ${plural(result.original.count, "more finding")} already in ${result.original.parent}, the original project: not yours to fix`);
   for (const f of result.ignored ?? []) log(`    ignore: ${f.rule}${f.path ? ` ${f.path}` : ""}  (${f.reason})`);
   for (const i of result.expiredIgnores ?? []) {
     log(`    ignore expired on ${i.until}, no longer applies: ${[i.rule, i.path, i.id, i.fingerprint].filter(Boolean).join(" ") || "whole kata"}  (${i.reason})`);
@@ -129,7 +131,7 @@ function printKata(kata: Kata, results: CheckResult[], verbose: boolean): void {
   if (results.length === 1) return printResult(head, results[0]!, verbose);
   const status = (["error", "findings", "ok", "skipped"] as const).find((s) => results.some((r) => r.status === s))!;
   console.log(`${MARK[status]} ${head}: ${results.length} targets${count(results.flatMap((r) => r.findings))}`);
-  const shown = results.filter((r) => r.status === "error" || r.ignored || r.expiredIgnores || r.findings.some((f) => verbose || detailed(f)));
+  const shown = results.filter((r) => r.status === "error" || r.ignored || r.original || r.expiredIgnores || r.findings.some((f) => verbose || detailed(f)));
   for (const r of shown) printResult(r.label ?? r.target ?? "", r, verbose, true);
   const hidden = verbose ? [] : results.flatMap((r) => r.findings.filter((f) => !detailed(f)));
   const targets = results.filter((r) => r.findings.some((f) => hidden.includes(f))).length;
@@ -155,6 +157,7 @@ async function check(kata: Kata[], config: Config, repo: string | undefined, jso
   const onTerm = () => onSignal("SIGTERM");
   process.on("SIGINT", onInt);
   process.on("SIGTERM", onTerm);
+  const originals = new Originals(loadForks(config));
   // One task per kata and target (machine first, then each repository), run in parallel.
   const tasks = kata.flatMap((k): [Kata, () => Promise<CheckResult>][] => {
     if (config.kata[k.id]?.enabled === false) return [[k, async () => skipped(k, "disabled in the config")]];
@@ -162,7 +165,10 @@ async function check(kata: Kata[], config: Config, repo: string | undefined, jso
     const runs: (() => Promise<CheckResult>)[] = [];
     if (k.scopes.includes("machine")) runs.push(() => runCheck(k, homedir(), params, { scope: "machine", controller }));
     if (k.scopes.includes("repo")) {
-      for (const r of repos) runs.push(() => runCheck(k, r.dir, params, { scope: "repo", identity: r.identity, controller }));
+      for (const r of repos) {
+        const run = (dir: string) => runCheck(k, dir, params, { scope: "repo", identity: r.identity, controller });
+        runs.push(async () => originals.compare(await run(r.dir), async (dir) => run(dir)));
+      }
       if (runs.length === 0) runs.push(async () => skipped(k, "no repository: run from a repository, pass --repo or declare roots"));
     }
     return runs.map((run) => [k, run]);
@@ -171,6 +177,7 @@ async function check(kata: Kata[], config: Config, repo: string | undefined, jso
   try {
     done = await pool(tasks.map(([, run]) => run), defaultPoolSize());
   } finally {
+    originals.remove();
     process.off("SIGINT", onInt);
     process.off("SIGTERM", onTerm);
   }
