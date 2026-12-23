@@ -417,8 +417,9 @@ export default defineWorkflow('ci', {
               if (!listOut.includes(id)) throw new Error(`niwa list missing kata ${id}`)
             }
 
-            // 2. Dogfood host-independent kata on this repository (K001, K003 with real gitleaks, K011, K012) + save history.
-            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa check K001 K002 K003 K004 K011 K012 K014 --repo . --verbose --save`
+            // 2. niwa follows its own rules: the repository kata on this repository (K003 with real gitleaks), and K011. Saves history.
+            // Not K004: it speaks of work in progress on a machine, and a CI checkout is a detached HEAD by nature.
+            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa check K001 K002 K003 K011 K012 K014 --repo . --verbose --save`
 
             // 3. Verify diff & report pipeline on saved run.
             await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa diff`
@@ -435,7 +436,12 @@ export default defineWorkflow('ci', {
             }
 
             // 4. Second run + diff idempotence check (0 new, 0 resolved, 0 status/config changes).
-            await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa check K001 K002 K003 K004 K011 K012 K014 --repo . --save`
+            const { stdout: secondRun } = await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa check K001 K002 K003 K011 K012 K014 --repo . --json --save`
+            // A skipped kata exits 0 too: this repository went unchecked here for a while, taken for one without identity.
+            const own = (JSON.parse(secondRun) as { kata: string; scope: string; status: string }[]).filter((r) => r.scope === 'repo')
+            if (own.length !== 5 || own.some((r) => r.status !== 'ok')) {
+              throw new Error(`This repository was not checked by every kata: ${JSON.stringify(own.map((r) => [r.kata, r.status]))}`)
+            }
             const { stdout: diff2Json } = await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} XDG_CONFIG_HOME=${fakeCfg} XDG_STATE_HOME=${fakeState} ./niwa/niwa diff --json`
             const diff2 = JSON.parse(diff2Json) as {
               incomplete: boolean
