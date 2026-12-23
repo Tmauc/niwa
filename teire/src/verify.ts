@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, basename, join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { buildMacSandboxProfile, envValue, execute, hasSecretPattern, inside, nullDevice, privateMode, redact, reducedEnv, replaceFileSync, sandboxUnavailableMessage, type Env, type Execution, buildLinuxSandboxArgv, findBwrap, CREDENTIAL_HOME_PATHS } from "./process";
+import { buildMacSandboxProfile, envValue, execute, hasSecretPattern, inside, nullDevice, realPath, privateMode, redact, reducedEnv, replaceFileSync, sandboxUnavailableMessage, type Env, type Execution, buildLinuxSandboxArgv, findBwrap, CREDENTIAL_HOME_PATHS } from "./process";
 import { auditWorkflows, isWorkflow } from "./workflow";
 
 export interface Options {
@@ -116,9 +116,9 @@ const niwaStatusPaths = (niwaDir: string, niwaRepoRoot: string): string[] =>
 
 /** No imports from Niwa internals: consume its public JSON and retain coverage checks. */
 export async function verify(options: Options, environment: Env = process.env): Promise<Receipt> {
-  const o = { ...options, worktree: realpathSync(options.worktree) };
-  if (inside(o.worktree, realpathSync(o.keysFile))) throw new Error("--keys must be outside the candidate worktree");
-  if (existsSync(o.niwa) && inside(o.worktree, realpathSync(o.niwa))) throw new Error("--niwa must be outside the candidate worktree");
+  const o = { ...options, worktree: realPath(options.worktree) };
+  if (inside(o.worktree, realPath(o.keysFile))) throw new Error("--keys must be outside the candidate worktree");
+  if (existsSync(o.niwa) && inside(o.worktree, realPath(o.niwa))) throw new Error("--niwa must be outside the candidate worktree");
   const keys = [...new Set(readFileSync(o.keysFile, "utf8").split(/\r?\n/).map(x => x.trim()).filter(Boolean))].sort();
   if (!keys.length || keys.some(k => k.split("|").length !== 5 || !/^[^|]+\|K\d{3}\|[^|]+\|/.test(k))) throw new Error("--keys must contain Niwa keys, one per line");
   const identities = [...new Set(keys.map(k => k.split("|")[0]!))];
@@ -127,9 +127,9 @@ export async function verify(options: Options, environment: Env = process.env): 
   const katas = [...new Set(keys.map(k => k.split("|")[1]!))].sort();
   const allowedFlags = [...new Set(o.allowFlags ?? [])].sort();
   mkdirSync(dirname(o.out), { recursive: true });
-  const outputParent = realpathSync(dirname(o.out));
+  const outputParent = realPath(dirname(o.out));
   if (inside(o.worktree, outputParent)) throw new Error("--out must be outside the candidate worktree");
-  if (o.config && inside(o.worktree, realpathSync(o.config))) throw new Error("The frozen config must be outside the candidate worktree");
+  if (o.config && inside(o.worktree, realPath(o.config))) throw new Error("The frozen config must be outside the candidate worktree");
   for (const path of [o.out, `${o.out}.patch`]) if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new Error("Output symlinks are refused");
   const env = reducedEnv(environment);
   const niwaCfg = envValue(environment, "NIWA_CONFIG");
@@ -174,7 +174,7 @@ export async function verify(options: Options, environment: Env = process.env): 
     return r.stdout.trimEnd();
   };
   let temporary: string | undefined, baseTree: string | undefined, candidateTree: string | undefined, frozenCopy: string | undefined, candidateGitFile: string | undefined, niwaRepoRoot: string | undefined, patch = "";
-  const niwaDir = existsSync(o.niwa) ? dirname(realpathSync(o.niwa)) : dirname(o.niwa);
+  const niwaDir = existsSync(o.niwa) ? dirname(realPath(o.niwa)) : dirname(o.niwa);
   // Commands can write in the candidate: a repointed .git would make host git run their config (filters).
   const candidateGitIntact = () => {
     const path = join(candidateTree!, ".git");
@@ -210,7 +210,7 @@ export async function verify(options: Options, environment: Env = process.env): 
     try { receipt.versions.niwa.version = JSON.parse(readFileSync(join(niwaDir, "package.json"), "utf8")).version ?? null; } catch { /* A custom CLI need not be a Bun package. */ }
     const niwaTop = existsSync(niwaDir) ? await git(["rev-parse", "--show-toplevel"], niwaDir, [0, 128]) : null;
     if (niwaTop?.code === 0 && niwaTop.stdout.trim()) {
-      niwaRepoRoot = realpathSync(niwaTop.stdout.trim());
+      niwaRepoRoot = realPath(niwaTop.stdout.trim());
       if (receipt.versions.niwa.version === null) {
         try { receipt.versions.niwa.version = JSON.parse(readFileSync(join(niwaRepoRoot, "package.json"), "utf8")).version ?? null; } catch { /* A custom CLI need not be a Bun package. */ }
       }
@@ -225,17 +225,17 @@ export async function verify(options: Options, environment: Env = process.env): 
     } else if (o.niwaSha) {
       stop("niwa-version-mismatch", "Cannot verify --niwa-sha because Niwa is not in a Git repository", "blocked");
     }
-    const root = realpathSync(await mustGit(["rev-parse", "--show-toplevel"]));
+    const root = realPath(await mustGit(["rev-parse", "--show-toplevel"]));
     if (root !== o.worktree) stop("invalid-worktree", "--worktree must name the repository root");
     receipt.base = await mustGit(["rev-parse", "--verify", `${o.base}^{commit}`]);
     receipt.candidate = await mustGit(["rev-parse", "--verify", "HEAD^{commit}"]);
     const ancestor = await git(["merge-base", "--is-ancestor", receipt.base, receipt.candidate], o.worktree, [0, 1]);
     if (ancestor.code !== 0) stop("invalid-base", "The base must be an ancestor of the candidate");
     if (await mustGit(["status", "--porcelain=v1", "--untracked-files=normal"])) stop("dirty-worktree", "Commit or remove all candidate changes before verification");
-    const gitCommonDir = realpathSync(resolve(o.worktree, await mustGit(["rev-parse", "--git-common-dir"])));
-    if (inside(gitCommonDir, realpathSync(o.keysFile))) stop("invalid-keys-path", "--keys must be outside the repository Git directory");
+    const gitCommonDir = realPath(resolve(o.worktree, await mustGit(["rev-parse", "--git-common-dir"])));
+    if (inside(gitCommonDir, realPath(o.keysFile))) stop("invalid-keys-path", "--keys must be outside the repository Git directory");
     if (inside(gitCommonDir, outputParent)) stop("invalid-out-path", "--out must be outside the repository Git directory");
-    if (o.config && inside(gitCommonDir, realpathSync(o.config))) stop("invalid-config-path", "The frozen config must be outside the repository Git directory");
+    if (o.config && inside(gitCommonDir, realPath(o.config))) stop("invalid-config-path", "The frozen config must be outside the repository Git directory");
     const excludeFile = join(gitCommonDir, "info", "exclude");
     const initialExcludeHash = fileHash(excludeFile);
     // Disable repository-defined checkout filters (including include.path) as well as global configs and hooks.
@@ -270,7 +270,7 @@ export async function verify(options: Options, environment: Env = process.env): 
       }
       return rows.filter(x => katas.includes(x.kata));
     };
-    if (o.origin) await scan(realpathSync(o.origin), "niwa-origin");
+    if (o.origin) await scan(realPath(o.origin), "niwa-origin");
     const before = await scan(baseTree, "niwa-base");
     receipt.identity = expected;
     receipt.keys.before = before.flatMap(x => x.findings.map(f => f.key)).sort();

@@ -14,6 +14,9 @@ export interface Execution {
   truncated: boolean;
 }
 
+/** The real path, as git gives it: on Windows, without a short name (RUNNER~1) nor another case. */
+export const realPath = (p: string): string => (process.platform === "win32" ? realpathSync.native(p) : realpathSync(p));
+
 /** Whether `child` is `parent` or under it. On Windows the path to another drive is absolute, and that is outside. */
 export function inside(parent: string, child: string, lib: Pick<typeof path, "relative" | "isAbsolute" | "sep"> = path): boolean {
   const p = lib.relative(parent, child);
