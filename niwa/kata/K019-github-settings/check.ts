@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { kataParams } from "../../src/catalog";
 import { type Env, type Outcome, finding, main } from "../../src/kit";
 import { clean } from "../../src/redact";
-import { type Finding, SEVERITIES, type Severity, plural } from "../../src/run";
+import { type Finding, SEVERITIES, type Severity, fingerprint, plural } from "../../src/run";
 import { type GithubRepoSettingsFacts, loadGithubSettings } from "./facts";
 
 export interface Params {
@@ -93,8 +93,9 @@ function evaluateOwner(
 ): Finding[] {
   const findings: Finding[] = [];
   const path = `${ownerKey}/settings`;
-  const push = (rule: string, severity: Severity, message: string, id: string) =>
-    findings.push(finding(rule, severity, message, path, id));
+  // `items`: what the finding is about, when one more must not hide behind an ignore of the others.
+  const push = (rule: string, severity: Severity, message: string, id: string, items?: string[]) =>
+    findings.push({ ...finding(rule, severity, message, path, id), ...(items ? { fingerprint: fingerprint({ items: [...items].sort() }) } : {}) });
 
   const unprotectedActive: GithubRepoSettingsFacts[] = [];
   const unprotectedStale: GithubRepoSettingsFacts[] = [];
@@ -106,6 +107,7 @@ function evaluateOwner(
   const dependabotOff: GithubRepoSettingsFacts[] = [];
   const dependabotAutoOff: GithubRepoSettingsFacts[] = [];
   const oldWriteKeys: string[] = [];
+  const oldKeyIds: string[] = [], recentKeyIds: string[] = [];
   const recentWriteKeys: string[] = [];
   const insecureHooks: string[] = [];
   const outsideCollabs: string[] = [];
@@ -154,8 +156,10 @@ function evaluateOwner(
         if (k.readOnly) continue;
         const ageDays = k.createdAt !== null ? Math.floor((checkedAt - k.createdAt) / DAY) : null;
         const label = `${name} (${k.title || "untitled"}${ageDays !== null ? `, ${plural(Math.max(0, ageDays), "day")} old` : ", age unknown"})`;
-        if (ageDays !== null && ageDays >= params.oldDeployKeyDays) oldWriteKeys.push(label);
-        else recentWriteKeys.push(label);
+        const old = ageDays !== null && ageDays >= params.oldDeployKeyDays;
+        (old ? oldWriteKeys : recentWriteKeys).push(label);
+        // Without its age, which changes every day.
+        (old ? oldKeyIds : recentKeyIds).push(`${name} ${k.title} ${k.createdAt}`);
       }
     }
 
@@ -190,6 +194,7 @@ function evaluateOwner(
       "medium",
       `Unprotected default branch (${plural(unprotectedActive.length, "active or public repo")}): ${listed(unprotectedActive.map((r) => shortName(r.identity)))}. Settings -> Rules -> Rulesets (or Branches). Do not require approving PR reviews on a solo repo. Safe command (not run): ${branchCmd(unprotectedActive)}`,
       "unprotected-active",
+      unprotectedActive.map((r) => r.identity),
     );
   }
   if (unprotectedStale.length > 0) {
@@ -209,6 +214,7 @@ function evaluateOwner(
       "medium",
       `GitHub Actions workflow permissions are overly broad (${parts.join("; ")}). Change in Settings -> Actions -> General -> Workflow permissions. Safe command (not run): gh api -X PUT repos/${commandTarget(actionsAffected)}/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false`,
       "workflow-permissions",
+      [...actionsWrite.map((r) => `write ${r}`), ...actionsApprove.map((r) => `approve ${r}`)],
     );
   }
   if (actionsUnpinned.length > 0) {
@@ -233,6 +239,7 @@ function evaluateOwner(
       "medium",
       `${plenty(secretOff.length, "public ")} have free secret scanning or push protection disabled: ${listed(labels)}. Change in Settings -> Code security. Safe command (not run): gh api -X PATCH repos/${commandTarget(secretOff)} -f security_and_analysis[secret_scanning][status]=enabled -f security_and_analysis[secret_scanning_push_protection][status]=enabled`,
       "secret-scanning",
+      labels,
     );
   }
   if (dependabotOff.length > 0) {
@@ -257,6 +264,7 @@ function evaluateOwner(
       "high",
       `${plural(oldWriteKeys.length, "write-access deploy key")} older than ${params.oldDeployKeyDays} days: ${listed(oldWriteKeys)}. Review and replace with read-only keys or remove in Settings -> Deploy keys (no automatic command: deleting a key can break deployments).`,
       "write-keys-old",
+      oldKeyIds,
     );
   }
   if (recentWriteKeys.length > 0) {
@@ -265,6 +273,7 @@ function evaluateOwner(
       "medium",
       `${plural(recentWriteKeys.length, "write-access deploy key")}: ${listed(recentWriteKeys)}. Prefer read-only deploy keys or fine-grained tokens in Settings -> Deploy keys (no automatic command: deleting a key can break deployments).`,
       "write-keys",
+      recentKeyIds,
     );
   }
   if (insecureHooks.length > 0) {
@@ -273,6 +282,7 @@ function evaluateOwner(
       "high",
       `${plural(insecureHooks.length, "webhook")} disable TLS certificate verification: ${listed(insecureHooks)}. Re-enable SSL verification in Settings -> Webhooks (no automatic command: updating a hook requires its id and may affect delivery).`,
       "insecure-ssl",
+      insecureHooks,
     );
   }
   if (outsideCollabs.length > 0) {
@@ -281,6 +291,7 @@ function evaluateOwner(
       "medium",
       `${plural(outsideCollabs.length, "outside collaborator")} hold write or admin access: ${listed(outsideCollabs)}. Review access in Settings -> Collaborators (no automatic command: removing access requires human confirmation).`,
       "outside-collaborators",
+      outsideCollabs,
     );
   }
   if (planLimited.length > 0) {

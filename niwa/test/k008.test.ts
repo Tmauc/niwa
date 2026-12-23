@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DEFAULTS, type Entry, type WinStatus, WIN_SCRIPT, check, entryFindings, launchdEntry, packageFiles, parseCrontab, parseUnit, preloads, profileFindings, windowsFindings } from "../kata/K008-persistence/check";
 import { type Context, hiddenCode, programs, suspicious } from "../kata/K008-persistence/suspicious";
+import { applyIgnores } from "../src/config";
 import { parsePlist } from "../src/plist";
 import { interpret } from "../src/run";
 import { tempDir, tree } from "./helpers";
@@ -250,6 +251,15 @@ describe.skipIf(WINDOWS)("K008 on Linux and macOS", () => {
     expect(out[1]!.message).toContain("job.timer");
     expect(out[1]!.message).toContain("Command: /usr/lib/niwa-none/new");
     expect(out[3]!.message).toContain("/tmp/x");
+  });
+
+  test("past the budget of fingerprints, an id is only a name: neither approved nor an ignore by id takes it", () => {
+    const ctx = { platform: "linux", home: "/home/me", uid: 1000, root: "/" } as unknown as Parameters<typeof entryFindings>[1];
+    const [f] = entryFindings([{ kind: "systemd", name: "x.service", command: "/bin/true", path: "p" }] as never, ctx, () => undefined);
+    expect(f!.id).toBe("x.service unverified");
+    const finding = { ...f!, key: "k" };
+    const result = { kata: "K008", target: "/", identity: "x", status: "findings" as const, findings: [finding] };
+    expect(applyIgnores(result, [{ kata: "K008", id: f!.id!, reason: "r" }]).status).toBe("findings");
   });
 
   test("approved: silenced by its id, reported again once the command changes", () => {

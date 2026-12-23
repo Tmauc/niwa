@@ -47,9 +47,11 @@ function fingerprinter(): Fingerprinter {
     return known.get(key);
   };
 }
+/** Past the budget: the name alone would also cover what replaces it, so no approval nor ignore by id takes it (see matches in config.ts). */
+const UNVERIFIED = "unverified";
 const idOf = (fp: Fingerprinter, kind: string, name: string, text: string) => {
   const print = fp(kind, name, text);
-  return print ? `${clean(name, 150)} ${print}` : clean(name, 150);
+  return `${clean(name, 150)} ${print ?? UNVERIFIED}`;
 };
 
 const approve = (id: string) => `add "${id}" to approved.`;
@@ -109,7 +111,7 @@ export function profileFindings(text: string, path: string, fp: Fingerprinter = 
     const why = /^\s*(?:#|alias\s)/.test(line) ? undefined : hiddenCode(line);
     if (!why) return [];
     const trimmed = line.trim();
-    const id = `line ${fp("profile", path, trimmed) ?? i + 1}`;
+    const id = `line ${fp("profile", path, trimmed) ?? `${i + 1} ${UNVERIFIED}`}`;
     return finding("PROFILE", "high", `each new shell runs a line that hides what it does: ${why}. Replace it with an installed, pinned tool. Line: ${trimmed}`, path, id, i + 1);
   });
 }
@@ -547,7 +549,7 @@ export function check(target: string, params: Params = DEFAULTS, env: Env = proc
     found = [...(platform === "linux" ? linux : macos)(target, env, root, ctx, fp), ...unix(target, env, root, ctx, fp)];
   } else return { skip: "neither Linux, macOS nor Windows: nothing to check on this system" };
   const approved = new Set(params.approved);
-  return found.filter((f) => !approved.has(f.id ?? ""));
+  return found.filter((f) => !approved.has(f.id ?? "") || f.id!.endsWith(` ${UNVERIFIED}`));
 }
 
 if (import.meta.main) main(() => check(process.argv[2] ?? homedir()));

@@ -132,6 +132,11 @@ describe("K005 os-baseline", () => {
       "SUDO-NOPASSWD high /etc/sudoers.d/team",
     ]);
     expect(sudoersFindings(root, 1000, [1000, 27], { ...DEFAULTS, allowPasswordlessSudo: true })).toEqual([]);
+    // A wider rule under a first one of the same file and the same user: its own finding, its own fingerprint.
+    const two = tree(tempDir(), { "etc/passwd": "me:x:1000:1000::/home/me:/bin/sh\n", "etc/group": "", "etc/sudoers": "me ALL=(ALL) NOPASSWD: /usr/bin/apt\nme  ALL=(ALL) NOPASSWD: ALL\n" });
+    const prints = sudoersFindings(two, 1000, [1000], DEFAULTS).map((f) => f.fingerprint);
+    expect(prints).toHaveLength(2);
+    expect(new Set(prints).size).toBe(2);
     const empty = tree(tempDir(), {});
     expect(sudoersFindings(empty, 1000, [1000], DEFAULTS)).toEqual([]);
   });

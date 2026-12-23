@@ -23,7 +23,7 @@
 
 **Check:** `niwa check K012`.
 
-**A hook or a server that is yours.** The finding gives a `fingerprint` of what the repository declares (the command, the event, the matcher, the settings) and of the repository files its command names, however it writes them. An `ignore` by `id` must give it too: it stops applying when one of them changes, so a script modified later is reported again. Not followed: what a script calls in turn, `npm run x`, `python -m x`, a folder run as a program, `cd dist && ./x.sh`.
+**A hook or a server that is yours.** The finding gives a `fingerprint` of what the repository declares (the command, the event, the matcher, the settings) and of the repository files its command names, however it writes them. An `ignore` by `id` must give it too: it stops applying when one of them changes, so a script modified later is reported again. The scripts of the root `package.json` it runs are followed (`npm run x`). Not followed: what a script calls in turn, `python -m x`, a folder run as a program, a path put together from several variables. Beyond 200 files, 16 MB for one of them or 200,000 characters, there is no fingerprint, so no ignore by `id`.
 
 **Apply:** by hand, according to each finding's message: remove the hook or the server from the repository (or add an `ignore` if it is intended), pin the version, move the secret into an environment variable and revoke it if it may have leaked, review then clean the instruction file.
 

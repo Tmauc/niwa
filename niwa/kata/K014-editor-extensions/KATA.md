@@ -38,6 +38,8 @@
 | `EXT-DEPRECATED` | machine | `low` | extension listed in `editorExtensions.deprecated`. Low severity because deprecation signals lack of maintenance/security fixes rather than active compromise |
 | `EXT-LIST-UNCHECKED` | both | `low` | extensions were found, but no `editorExtensions` list was available (missing default facts file or absent section). Never silently treated as "clean" |
 
+**A task or an `initializeCommand` that is yours.** The finding gives a `fingerprint` of what the repository declares and of the repository files its command names, as in [K012](../K012-agent-extensions/KATA.md). An `ignore` by `id` must give it too, and stops applying when one of them changes: its `id` is only a name.
+
 **Documented dangerous settings (`EDITOR-SETTING`):**
 
 | Setting | Value flagged | Official documentation |

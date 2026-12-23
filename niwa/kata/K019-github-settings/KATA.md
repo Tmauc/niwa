@@ -60,6 +60,8 @@
 
 With a **classic PAT**, the `repo` scope covers all of the above (plus `admin:org` / org membership if querying outside collaborators on an organization).
 
+**Ignores.** A `medium` or `high` finding groups what it is about (repositories, keys, webhooks, collaborators) and has a `fingerprint` of that list, given by `--json`: an `ignore` by `id` must give it too, and stops applying when something is added or removed, so a new outside collaborator never hides behind the ones you accepted.
+
 **Check:** `niwa check K019`, after `ido collect --github <owner> --settings`.
 
 **Apply:** by hand. Proposed `gh api` commands are printed as text only and never executed by niwa.
