@@ -15,7 +15,7 @@ export interface Locked {
   /** Without the peers: whoever provides a peer decides its version. */
   deps: { name: string; version: string }[];
   peers: Record<string, string>;
-  /** pnpm only: the copy each peer got. */
+  /** The copy each peer got. */
   peerCopies?: { name: string; version: string }[];
 }
 
@@ -95,7 +95,10 @@ export function parseLockfile(pm: PackageManager, text: string, hosts: string[] 
         const id = split(key), about = dict(packages[key.split("(")[0]!]), resolution = dict(about.resolution), snapshot = dict(value);
         const peers = texts(about.peerDependencies);
         const { integrity, tarball, ...other } = resolution;
-        const asked = Object.entries({ ...texts(snapshot.dependencies), ...texts(snapshot.optionalDependencies) }).map(([name, version]) => ({ name, version: version.split("(")[0]! }));
+        const asked = Object.entries({ ...texts(snapshot.dependencies), ...texts(snapshot.optionalDependencies) }).map(([name, raw]) => {
+          const version = raw.split("(")[0]!;
+          return Object.hasOwn(packages, version) ? split(version) : { name, version };
+        });
         add({
           ...id, source: JSON.stringify(resolution), peers,
           registry: typeof integrity === "string" && (tarball === undefined || isPublic(String(tarball), hosts)) && Object.keys(other).length === 0,
@@ -123,6 +126,7 @@ export function parseLockfile(pm: PackageManager, text: string, hosts: string[] 
       add({
         ...id, source: JSON.stringify([url, integrity]), peers: texts(meta.peerDependencies),
         registry: entry.length === 4 && typeof integrity === "string" && integrity !== "" && (url === "" || isPublic(String(url), hosts)),
+        peerCopies: Object.keys(texts(meta.peerDependencies)).flatMap(name => nearest(path, name, p => idOf(p.join("/"))) ?? []),
         deps: Object.keys({ ...texts(meta.dependencies), ...texts(meta.optionalDependencies) }).flatMap(name => nearest(path, name, p => idOf(p.join("/"))) ?? []),
       });
     }
@@ -143,6 +147,7 @@ export function parseLockfile(pm: PackageManager, text: string, hosts: string[] 
     add({
       ...id, source: JSON.stringify([about.resolved, about.integrity, about.hasInstallScript]), peers: texts(about.peerDependencies),
       registry: typeof about.integrity === "string" && isPublic(String(about.resolved), hosts),
+      peerCopies: Object.keys(texts(about.peerDependencies)).flatMap(name => nearest(path, `node_modules/${name}`, p => idOf(p.join("/"))) ?? []),
       deps: Object.keys({ ...texts(about.dependencies), ...texts(about.optionalDependencies) }).flatMap(name => nearest(path, `node_modules/${name}`, p => idOf(p.join("/"))) ?? []),
     });
   }
@@ -178,7 +183,8 @@ export function declaredParentsOf(graph: LockGraph, name: string, version: strin
 /** Required peers that are installed, but in no version the package accepts. */
 function brokenPeers(graph: LockGraph): string[] {
   return [...graph.packages.values()].flatMap(p => Object.entries(p.peers).flatMap(([peer, range]) => {
-    const installed = versionsOf(graph, peer);
+    const copies = p.peerCopies?.filter(d => d.name === peer).map(d => d.version);
+    const installed = copies?.length ? copies : versionsOf(graph, peer);
     return installed.length && !installed.some(v => Bun.semver.satisfies(v, range)) ? [`${p.name} wants ${peer} ${range}, installed: ${installed.join(", ")}`] : [];
   }));
 }

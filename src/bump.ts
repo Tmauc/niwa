@@ -35,6 +35,8 @@ export interface BumpDecision {
 }
 export interface BumpAction {
   key: string; severity: Severity; lockfile: string; package: string; current: string; target: string;
+  /** The vulnerable copy removed by upgrading this parent. */
+  parentFix?: { package: string; current: string };
   /** in-range: lockfile only. direct: a declared range was raised. override: a pin stays in the repository. */
   strategy: "in-range" | "direct" | "override";
   detail: string;
@@ -191,7 +193,12 @@ async function scan(tree: string, root: string, baseEnv: Env, minAgeDays: number
 const flawsOf = ({ facts, repo }: Scan) => new Set(repo.lockfiles.flatMap(l => l.packages.flatMap(id =>
   facts.packages[id]!.advisories.map(a => `${l.path}|${id.slice(0, id.lastIndexOf("|"))}|${a.id}`))));
 
-interface ParentFixInfo { package: string; current: string; target: string; dropped: boolean }
+interface ParentFixInfo {
+  package: string; current: string; target: string;
+  accepts: (version: string) => boolean;
+  candidates: string[];
+  allowsParent: (version: string) => boolean;
+}
 interface Item { finding: Finding; severity: Severity; lockfile: string; name: string; current: string; target: string; companionOf?: string; parentFix?: ParentFixInfo }
 interface Packument {
   time: Record<string, string>;
@@ -207,16 +214,44 @@ type GetPackument = (name: string) => Promise<Packument | null>;
 const isDeclared = (declaredMap: Map<string, string[]>, name: string, version: string) =>
   declaredMap.get(name)?.some(range => Bun.semver.satisfies(version, range)) ?? false;
 
-/** Ranges declared across all importers of `lockfile` (dependencies, devDependencies, optionalDependencies). */
-function readDeclared(tree: string, lockfile: string, graph: LockGraph): Map<string, string[]> {
+function dependencySpec(name: string, range: string) {
+  if (!range.startsWith("npm:")) return { name, range };
+  const id = range.slice(4), at = id.indexOf("@", 1);
+  return at < 0 ? { name: id, range: "*" } : { name: id.slice(0, at), range: id.slice(at + 1) };
+}
+
+function dependencyRanges(meta: Record<string, unknown>, name: string, peers: boolean) {
+  const deps = peers ? dict(meta.peerDependencies) : { ...dict(meta.dependencies), ...dict(meta.optionalDependencies) };
+  return Object.entries(deps).flatMap(([key, value]) => {
+    if (typeof value !== "string") return key === name ? [""] : [];
+    const spec = dependencySpec(key, value);
+    return spec.name === name ? [spec.range] : [];
+  });
+}
+
+/** Parent upgrades must also respect the peer contract of each workspace. */
+function readDeclared(tree: string, lockfile: string, graph: LockGraph, includePeers = false): Map<string, string[]> {
   const dir = dirname(lockfile), map = new Map<string, string[]>();
+  const workspace: Record<string, unknown> = includePeers && basename(lockfile) === "pnpm-lock.yaml"
+    ? dict(Bun.YAML.parse(readOwn(tree, join(dir, "pnpm-workspace.yaml")) ?? "{}")) : {};
   for (const file of new Set([".", ...graph.importers].map(p => join(dir, p, "package.json")))) {
     const text = readOwn(tree, file);
     if (!text) continue;
     const pkg = dict(JSON.parse(text));
-    for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
+    const sections = ["dependencies", "devDependencies", "optionalDependencies"];
+    if (includePeers) sections.push("peerDependencies");
+    for (const section of sections) {
       for (const [name, range] of Object.entries(dict(pkg[section]))) {
-        if (typeof range === "string") map.set(name, [...(map.get(name) ?? []), range]);
+        if (typeof range !== "string" || range.startsWith("workspace:")) continue;
+        let resolved = range;
+        if (includePeers && range.startsWith("catalog:")) {
+          const key = range.slice("catalog:".length) || "default";
+          const catalog = key === "default" ? workspace.catalog ?? dict(workspace.catalogs).default : dict(workspace.catalogs)[key];
+          const value = dict(catalog)[name];
+          if (typeof value === "string") resolved = value;
+        }
+        const spec = includePeers ? dependencySpec(name, resolved) : { name, range };
+        map.set(spec.name, [...(map.get(spec.name) ?? []), spec.range]);
       }
     }
   }
@@ -366,13 +401,15 @@ async function planParentFixes(
   }
   const fixLists = base.facts.packages[finding.id!]!.advisories.map(a => a.fixed);
   const pkgDoc = await getPackument(name);
+  const accepts = (version: string) => fixesAll(version, fixLists)
+    && !base.facts.packages[`npm|${name}|${version}`]?.advisories.length;
   const checkDepRange = (depRange: string): { ok: true } | { ok: false; why: string } => {
     if (Bun.semver.satisfies(current, depRange)) return { ok: false, why: `still accepts ${name} ${current}` };
     if (!pkgDoc) return { ok: false, why: `cannot read metadata for ${name}` };
     const allowPre = current.includes("-") || target.includes("-") || depRange.includes("-");
     const matching = Object.keys(pkgDoc.versions).filter(v =>
       VERSION.test(v) && (allowPre || !v.includes("-")) && Bun.semver.order(v, current) > 0
-      && Bun.semver.satisfies(v, depRange) && fixesAll(v, fixLists),
+      && Bun.semver.satisfies(v, depRange) && accepts(v),
     ).sort(Bun.semver.order);
     let freshUntil = "", hasDeprecated = false;
     for (const v of matching) {
@@ -398,29 +435,28 @@ async function planParentFixes(
     }
     const accepted: { who: string; range: string }[] = [];
     for (const range of declaredMap.get(parent.name) ?? []) {
+      if (range.startsWith("catalog:")) return block(parent.name, parent.version, range, "cannot verify catalog range");
       if (Bun.semver.satisfies(parent.version, range)) accepted.push({ who: "package.json", range });
     }
     for (const gp of parentsOf(graph, parent.name, parent.version)) {
       const gpDoc = await getPackument(gp.name);
       const gpMeta = dict(gpDoc?.versions[gp.version]);
       const isDep = gp.deps.some(d => d.name === parent.name && d.version === parent.version);
-      const gpRange = isDep
-        ? (dict(gpMeta.dependencies)[parent.name] ?? dict(gpMeta.optionalDependencies)[parent.name])
-        : (dict(gpMeta.dependencies)[parent.name] ?? dict(gpMeta.optionalDependencies)[parent.name] ?? dict(gpMeta.peerDependencies)[parent.name]);
-      if (typeof gpRange !== "string") {
+      const ranges = dependencyRanges(gpMeta, parent.name, !isDep);
+      if (!ranges.length || ranges.some(r => !r || /^(?:workspace|catalog):/.test(r))) {
         return block(parent.name, parent.version, "", `cannot verify what ${gp.name}@${gp.version} accepts`);
       }
-      accepted.push({ who: `${gp.name}@${gp.version}`, range: gpRange });
+      for (const range of ranges) accepted.push({ who: `${gp.name}@${gp.version}`, range });
     }
     if (!accepted.length) return block(parent.name, parent.version, "", "cannot verify what accepts it");
 
-    const installedParent = versionsOf(graph, parent.name);
     const peerConstraints = [...graph.packages.values()].flatMap(p => {
       if (p.name === parent.name) return [];
       const pr = p.peers[parent.name];
       if (typeof pr !== "string") return [];
-      const otherSatisfies = installedParent.some(v => v !== parent.version && Bun.semver.satisfies(v, pr));
-      return Bun.semver.satisfies(parent.version, pr) && !otherSatisfies ? [{ who: `${p.name}@${p.version} (peer)`, range: pr }] : [];
+      const copies = p.peerCopies?.filter(d => d.name === parent.name) ?? [];
+      if (copies.length && !copies.some(d => d.version === parent.version)) return [];
+      return Bun.semver.satisfies(parent.version, pr) ? [{ who: `${p.name}@${p.version} (peer)`, range: pr }] : [];
     });
     const allConstraints = [...accepted, ...peerConstraints];
     const acceptsDesc = allConstraints.map(c => `${c.who} accepts ${c.range}`).join(", ");
@@ -434,33 +470,28 @@ async function planParentFixes(
     ).sort(Bun.semver.order);
 
     const reasons = new Set<string>();
-    let chosen: { version: string; dropped: boolean } | undefined;
-    for (const v of candidates) {
-      if (!allConstraints.every(c => Bun.semver.satisfies(v, c.range))) { reasons.add("out of range"); continue; }
+    const allowsParent = (v: string) => {
+      if (!allConstraints.every(c => Bun.semver.satisfies(v, c.range))) { reasons.add("out of range"); return false; }
       const meta = dict(parentDoc.versions[v]);
-      if (meta.deprecated) { reasons.add("deprecated"); continue; }
+      if (meta.deprecated) { reasons.add("deprecated"); return false; }
       const at = Date.parse(String(dict(parentDoc.time)[v]));
-      if (!Number.isFinite(at)) { reasons.add("unknown release date"); continue; }
+      if (!Number.isFinite(at)) { reasons.add("unknown release date"); return false; }
       if (now - at < minAgeDays * DAY_MS) {
         reasons.add(`too fresh (available from ${new Date(at + minAgeDays * DAY_MS).toISOString().slice(0, 10)})`);
-        continue;
+        return false;
       }
       if ((parentOwnFixes.length && !fixesAll(v, parentOwnFixes)) || base.facts.packages[`npm|${parent.name}|${v}`]?.advisories?.length) {
         reasons.add("parent itself is vulnerable");
-        continue;
+        return false;
       }
-      const depRange = dict(meta.dependencies)[name] ?? dict(meta.optionalDependencies)[name];
-      const peerRange = dict(meta.peerDependencies)[name];
-      const rangeToCheck = typeof depRange === "string" ? depRange : typeof peerRange === "string" ? peerRange : undefined;
-      if (rangeToCheck !== undefined) {
-        const chk = checkDepRange(rangeToCheck);
-        if (!chk.ok) { reasons.add(chk.why); continue; }
-        chosen = { version: v, dropped: false };
-        break;
+      for (const range of [...dependencyRanges(meta, name, false), ...dependencyRanges(meta, name, true)]) {
+        if (!range || /^(?:workspace|catalog):/.test(range)) { reasons.add("unknown dependency range"); return false; }
+        const chk = checkDepRange(range);
+        if (!chk.ok) { reasons.add(chk.why); return false; }
       }
-      chosen = { version: v, dropped: true };
-      break;
-    }
+      return true;
+    };
+    const chosen = candidates.find(allowsParent);
     if (!chosen) {
       const inRangeReasons = [...reasons].filter(r => r !== "out of range");
       const why = inRangeReasons.length ? inRangeReasons.join(", ")
@@ -469,8 +500,8 @@ async function planParentFixes(
     }
     items.push({
       finding, severity: finding.severity ?? "medium", lockfile,
-      name: parent.name, current: parent.version, target: chosen.version,
-      parentFix: { package: name, current, target, dropped: chosen.dropped },
+      name: parent.name, current: parent.version, target: chosen,
+      parentFix: { package: name, current, target, accepts, candidates, allowsParent },
     });
   }
   return { items };
@@ -486,6 +517,7 @@ async function planItem(
   now: number,
   hosts: string[],
   major?: string,
+  fallback?: string,
 ): Promise<{ items: Item[] } | BumpDecision> {
   const lockfile = finding.path!.slice(base.repo.identity.length + 1), dir = dirname(lockfile);
   const [ecosystem, name = "", current = ""] = (finding.id ?? "").split("|"), severity = finding.severity ?? "medium";
@@ -517,10 +549,11 @@ async function planItem(
   target = lowestFix(current, base.facts.packages[finding.id!]!.advisories.map(a => a.fixed)) ?? null;
   if (!target) return decide("no-fix-known", "no version fixes every advisory");
   if (!major && branchOf(current) !== branchOf(target)) {
+    if (fallback) return decide("major-needed", `the lowest fix, ${target}, may break what uses ${current}; ${fallback}`);
     let lockGraph: LockGraph, lockDeclared: Map<string, string[]>;
     try {
       lockGraph = parseLockfile(pm, readOwn(tree, lockfile)!, hosts);
-      lockDeclared = readDeclared(tree, lockfile, lockGraph);
+      lockDeclared = readDeclared(tree, lockfile, lockGraph, true);
     } catch (error) { return decide("hostile-config", (error as Error).message); }
     if (isDeclared(lockDeclared, name, current)) return decide("major-needed", `the lowest fix, ${target}, may break what uses ${current}`);
     const parentPlan = await planParentFixes(finding, name, current, target, lockfile, base, lockGraph, lockDeclared, getPackument, policy.minAgeDays, now);
@@ -551,7 +584,7 @@ function resolveCommand(pm: PackageManager, minAgeDays: number): string[] {
 /** Where a manifest asks for this exact copy: `[section, range]`. */
 const declared = (manifest: string, item: Item) => ["dependencies", "devDependencies", "optionalDependencies"].flatMap(section => {
   const range = dict(dict(JSON.parse(manifest))[section])[item.name];
-  return typeof range === "string" && Bun.semver.satisfies(item.current, range) ? [[section, range] as const] : [];
+  return typeof range === "string" && !range.startsWith("workspace:") && Bun.semver.satisfies(item.current, range) ? [[section, range] as const] : [];
 });
 
 /** The same kind of range, just high enough; undefined for a form that cannot be raised without widening it. */
@@ -631,12 +664,16 @@ export class Upgrade {
     this.applied = []; this.changes = [];
     if (!items.length) return null;
     try {
-      // When two items upgrade the same package copy, resolve toward the highest target.
+      // A later release can reintroduce a dependency dropped by an earlier release.
       const effective: Item[] = [];
-      for (const item of items) {
-        const prev = effective.findIndex(e => e.name === item.name && e.current === item.current);
-        if (prev < 0) effective.push(item);
-        else if (Bun.semver.order(item.target, effective[prev]!.target) > 0) effective[prev] = item;
+      for (const group of Map.groupBy(items, i => `${i.name}@${i.current}`).values()) {
+        const highest = group.reduce((a, b) => Bun.semver.order(a.target, b.target) >= 0 ? a : b);
+        const fixes = group.flatMap(i => i.parentFix ?? []);
+        if (fixes.length < 2) { effective.push(highest); continue; }
+        const target = fixes[0]!.candidates.find(v => Bun.semver.order(v, highest.target) >= 0
+          && fixes.every(f => f.allowsParent(v)) && !this.pinned({ ...highest, target: v }));
+        if (!target) return `no common fix in ${highest.name}@${highest.current}`;
+        effective.push({ ...highest, target });
       }
       const overridesIn = (graph: LockGraph, wanted: Item[]) => wanted.flatMap(item => parentsOf(graph, item.name, item.current).map(p => [`${p.name}@${p.version}`, item] as [string, Item]));
       // Exact pins bring the lowest fix in. Without them again, the package manager keeps the locked versions its
@@ -670,7 +707,8 @@ export class Upgrade {
       if (problems.length) return problems.join("; ");
       this.changes = changes.map(c => ({ lockfile: this.lockfile, ...c }));
       this.applied = items.map(item => {
-        const target = versionsOf(next, item.name).find(v => branchOf(v) === branchOf(item.target) && Bun.semver.order(v, item.target) >= 0) ?? "removed";
+        const planned = effective.find(e => e.name === item.name && e.current === item.current)!.target;
+        const target = versionsOf(next, item.name).find(v => branchOf(v) === branchOf(planned) && Bun.semver.order(v, planned) >= 0) ?? "removed";
         const raised = this.files.filter(f => f.endsWith("package.json")).flatMap(f =>
           declared(this.originals.get(f) ?? "{}", item).flatMap(([, range]) => {
             const wanted = exact ? item.target : raise(range, item.target);
@@ -679,14 +717,21 @@ export class Upgrade {
         const parents = overrides.filter(([, i]) => i.name === item.name && i.current === item.current).map(([parent]) => parent);
         if (item.parentFix && raised.length) throw new Error("parent upgrade would modify declared range");
         const peerNote = item.companionOf ? [`peer of ${item.companionOf}`] : [];
-        const parentNote = item.parentFix ? [(() => {
-          const movedTo = versionsOf(next, item.parentFix!.package).filter(v => v !== item.parentFix!.current && Bun.semver.order(v, item.parentFix!.current) > 0);
-          return item.parentFix!.dropped && !movedTo.length
-            ? `drops ${item.parentFix!.package} ${item.parentFix!.current} (parent upgrade)`
-            : `fixes ${item.parentFix!.package} ${item.parentFix!.current}${movedTo.length ? ` -> ${movedTo.join(", ")}` : ""} (parent upgrade)`;
-        })()] : [];
+        const parentNote: string[] = [];
+        const fix = item.parentFix;
+        if (fix) {
+          const parent = next.packages.get(`${item.name}@${target}`);
+          if (!parent || target !== planned) throw new Error(`expected ${item.name}@${planned}`);
+          const movedTo = [...parent.deps, ...parent.peerCopies ?? []].filter(d => d.name === fix.package).map(d => d.version);
+          const unsafe = movedTo.find(v => !fix.accepts(v));
+          if (unsafe) throw new Error(`${item.name} still uses unfixed ${fix.package} ${unsafe}`);
+          parentNote.push(movedTo.length
+            ? `fixes ${fix.package} ${fix.current} -> ${[...new Set(movedTo)].join(", ")} (parent upgrade)`
+            : `drops ${fix.package} ${fix.current} (parent upgrade)`);
+        }
         return {
           key: item.finding.key, severity: item.severity, lockfile: this.lockfile, package: item.name, current: item.current, target,
+          ...(fix ? { parentFix: { package: fix.package, current: fix.current } } : {}),
           strategy: parents.length ? "override" : raised.length ? "direct" : "in-range",
           detail: [...peerNote, ...parentNote, ...raised, ...(parents.length ? [`${this.pm === "bun" ? "override for the whole project" : "override"}, to remove once ${parents.join(", ")} accepts ${item.target}`] : [])].join("; ") || "inside the declared ranges, lockfile only",
         };
@@ -766,7 +811,12 @@ function commitMessage(r: BumpReceipt, proven: string[]): string {
 }
 
 export async function bump(options: BumpOptions, env: Env = process.env, internal: BumpInternal = {}): Promise<BumpReceipt> {
-  const started = performance.now(), now = internal.now ?? Date.now();
+  return runBump(options, env, internal, performance.now());
+}
+
+async function runBump(options: BumpOptions, env: Env, internal: BumpInternal, started: number, fallback?: { base: string; why: string }): Promise<BumpReceipt> {
+  const now = internal.now ?? Date.now();
+  let appliedParents = false, appliedRegular = false;
   const secrets = env.GH_TOKEN ? [env.GH_TOKEN, Buffer.from(`x-access-token:${env.GH_TOKEN}`).toString("base64")] : [];
   const receipt: BumpReceipt = {
     version: 2, repo: options.repo ?? basename(options.origin ?? ""), base: "", commit: null, branch: null, worktree: null,
@@ -813,6 +863,7 @@ export async function bump(options: BumpOptions, env: Env = process.env, interna
       if (teireConfig?.owner) receipt.repo = ownerRepo(remoteUrl, teireConfig.owner) ?? receipt.repo;
       receipt.base = await git(["rev-parse", "HEAD"]);
     }
+    if (fallback && receipt.base !== fallback.base) throw new Error("base changed while retrying without parent upgrades");
     const branch = options.branch ?? `teire/bump-${receipt.base.slice(0, 7)}-${Math.floor(now / 1000)}`;
     await git(["check-ref-format", "--branch", branch]);
     for (const dir of [baseTree, tree]) {
@@ -854,7 +905,7 @@ export async function bump(options: BumpOptions, env: Env = process.env, interna
       return pending;
     };
     const planned = new Map<string, Item[]>();
-    for (const plan of await Promise.all(targeted.map(f => planItem(f, base, baseTree, policies, getPackument, now, hosts, options.major)))) {
+    for (const plan of await Promise.all(targeted.map(f => planItem(f, base, baseTree, policies, getPackument, now, hosts, options.major, fallback?.why)))) {
       if ("items" in plan) {
         const lockfile = plan.items[0]!.lockfile;
         planned.set(lockfile, [...(planned.get(lockfile) ?? []), ...plan.items]);
@@ -945,6 +996,8 @@ export async function bump(options: BumpOptions, env: Env = process.env, interna
           else groups.push([item]);
         }
         good = [];
+        // Preserve the upgrades that did not need the parent search.
+        groups.sort((a, b) => Number(!!a[0]?.parentFix) - Number(!!b[0]?.parentFix));
         for (const group of groups) {
           failed = groups.length === 1 ? failed : await upgrade.attempt([...good, ...group]);
           if (failed) {
@@ -962,6 +1015,8 @@ export async function bump(options: BumpOptions, env: Env = process.env, interna
         if (failed) failed = await upgrade.attempt(good);
         if (failed) throw new Error(`${lockfile}: ${failed}`);
       }
+      appliedParents ||= good.some(i => i.parentFix);
+      appliedRegular ||= good.some(i => !i.parentFix);
       receipt.applied.push(...upgrade.applied);
       receipt.lockfileChanges.push(...upgrade.changes);
       allowed.push(...upgrade.files);
@@ -982,14 +1037,18 @@ export async function bump(options: BumpOptions, env: Env = process.env, interna
     const next = await scan(tree, join(parent, "scan-next"), env, receipt.minAgeDays, tools);
     const lost = base.repo.lockfiles.filter(l => !next.repo.lockfiles.some(n => n.path === l.path));
     if (lost.length) receipt.reasons.push(`lockfiles no longer read: ${lost.map(l => l.path).join(", ")}`);
+    const verifyTarget = (lockfile: string, name: string, version: string) => {
+      const id = `npm|${name}|${version}`, facts = next.facts.packages[id];
+      if (!facts || !next.repo.lockfiles.find(l => l.path === lockfile)?.packages.includes(id)) receipt.reasons.push(`not seen by ido: ${name} ${version}`);
+      else if (facts.advisories.length) receipt.reasons.push(`still vulnerable: ${name} ${version} (${facts.advisories.map(f => f.id).join(", ")})`);
+    };
     for (const a of receipt.applied) {
       if (next.findings.some(f => f.key === a.key)) receipt.reasons.push(`still present: ${a.package} ${a.current}`);
-      if (a.target === "removed") continue;
-      const facts = next.facts.packages[`npm|${a.package}|${a.target}`], known = next.repo.lockfiles.find(l => l.path === a.lockfile)?.packages ?? [];
-      if (!facts || !known.includes(`npm|${a.package}|${a.target}`)) receipt.reasons.push(`not seen by ido: ${a.package} ${a.target}`);
-      else if (facts.advisories.length) receipt.reasons.push(`still vulnerable: ${a.package} ${a.target} (${facts.advisories.map(f => f.id).join(", ")})`);
+      if (a.target !== "removed") verifyTarget(a.lockfile, a.package, a.target);
     }
     for (const c of receipt.lockfileChanges) for (const v of c.to.filter(v => !c.from.includes(v))) {
+      // An existing advisory ID on a newly resolved leaf is invisible to the advisory set difference.
+      if (receipt.applied.some(a => a.lockfile === c.lockfile && a.parentFix?.package === c.name)) verifyTarget(c.lockfile, c.name, v);
       const at = Date.parse(next.facts.packages[`npm|${c.name}|${v}`]?.publishedAt ?? "");
       if (!(now - at >= receipt.minAgeDays * DAY_MS)) receipt.reasons.push(`too fresh or undated: ${c.name} ${v}`);
     }
@@ -1064,6 +1123,11 @@ export async function bump(options: BumpOptions, env: Env = process.env, interna
     // A read-only folder made by a check must not lose the receipt of a good commit.
     try { rmSync(parent, { recursive: true, force: true }); } catch { receipt.warnings.push(`left behind: ${parent}`); }
     if (clone && receipt.verdict !== "pass") rmSync(clone, { recursive: true, force: true });
+  }
+  // A new flaw or regression can surface only after resolution. Reprove the ordinary plan from scratch once.
+  if (!fallback && appliedParents && appliedRegular && receipt.verdict === "fail") {
+    const why = `combined proof with parent upgrades failed (${receipt.reasons.join("; ").slice(0, 400)})`;
+    return runBump(options, env, internal, started, { base: receipt.base, why });
   }
   receipt.durationMs = Math.round(performance.now() - started);
   writeFileSync(options.out, JSON.stringify(receipt, null, 2) + "\n", { mode: 0o600 });

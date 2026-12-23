@@ -293,7 +293,8 @@ test("propose rejects commits with extra files, workflows, symlinks, changed scr
     { "package.json": validBasePkg, "package-lock.json": validBaseLock },
   );
   good.s.setGh({ head: good.base, open: [], prUrl: `https://github.com/${TEST_OWNER}/demo/pull/10` });
-  writeFileSync(good.s.file, JSON.stringify({ ...good.s.receipt, base: good.base, commit: good.commit, changedFiles: ["package.json", "package-lock.json"] }));
+  writeFileSync(good.s.file, JSON.stringify({ ...good.s.receipt, base: good.base, commit: good.commit,
+    applied: [{ ...good.s.receipt.applied[0]!, lockfile: "package-lock.json" }], changedFiles: ["package.json", "package-lock.json"] }));
   expect((await good.s.run()).url).toBe(`https://github.com/${TEST_OWNER}/demo/pull/10`);
 });
 

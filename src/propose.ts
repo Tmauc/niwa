@@ -52,8 +52,6 @@ async function verifyCommitDiff(git: (args: string[]) => Promise<{ code: number 
     if (x.code !== 0) throw new Error(`cannot read ${path} from commit; nothing pushed`);
     return x.stdout;
   };
-  const targets = r.applied.map(a => a.package);
-  const allowMajors = r.major ? new Map(r.applied.filter(a => a.target !== "removed").map(a => [a.package, a.target])) : undefined;
   for (let i = 0; i < parts.length; i += 2) {
     const meta = parts[i]!, path = parts[i + 1]!;
     const match = /^:(\d{6}) (\d{6}) [0-9a-f]{40} [0-9a-f]{40} ([A-Z])\d*$/.exec(meta);
@@ -100,7 +98,20 @@ async function verifyCommitDiff(git: (args: string[]) => Promise<{ code: number 
       const pm = LOCKFILES[name]!;
       const before = parseLockfile(pm, await show(r.base, path), REGISTRY_HOSTS);
       const after = parseLockfile(pm, await show(r.commit!, path), REGISTRY_HOSTS);
-      const { problems } = compareLockfiles(before, after, targets, allowMajors);
+      const actions = r.applied.filter(a => a.lockfile === path);
+      if (!actions.length) throw new Error(`no upgrade for lockfile ${path}; nothing pushed`);
+      const allowMajors = r.major ? new Map(actions.filter(a => a.target !== "removed").map(a => [a.package, a.target])) : undefined;
+      const { problems } = compareLockfiles(before, after, actions.map(a => a.package), allowMajors);
+      for (const action of actions) {
+        for (const copy of [action, ...(action.parentFix ? [action.parentFix] : [])]) {
+          const id = `${copy.package}@${copy.current}`;
+          if (!before.packages.has(id)) problems.push(`missing from base: ${id}`);
+          if (after.packages.has(id)) problems.push(`still locked: ${id}`);
+        }
+        if (action.target !== "removed" && !after.packages.has(`${action.package}@${action.target}`)) {
+          problems.push(`missing target: ${action.package}@${action.target}`);
+        }
+      }
       if (problems.length) throw new Error(`lockfile check failed for ${path}: ${problems.slice(0, 3).join("; ")}; nothing pushed`);
     }
   }
@@ -122,8 +133,16 @@ function validateReceipt(raw: unknown): BumpReceipt {
   if (!Array.isArray(r.remaining) || !r.remaining.every(x => typeof x === "string") || !Array.isArray(r.changedFiles) || !r.changedFiles.every(x => typeof x === "string")) {
     throw new Error("malformed receipt; nothing pushed");
   }
-  if (r.partial && r.remaining.length === 0) throw new Error("malformed receipt; nothing pushed");
+  if (r.partial !== (r.remaining.length > 0)) throw new Error("malformed receipt; nothing pushed");
   for (const a of r.applied) {
+    const fix = a?.parentFix;
+    if (fix && (typeof a.lockfile !== "string" || !LOCKFILES[basename(a.lockfile)] || !r.changedFiles.includes(a.lockfile))) {
+      throw new Error("parent upgrade has no changed lockfile; nothing pushed");
+    }
+    if (fix !== undefined && (!fix || typeof fix.package !== "string" || !isSafePackageName(fix.package)
+      || typeof fix.current !== "string" || !VERSION.test(fix.current) || a.strategy !== "in-range")) {
+      throw new Error("malformed parent fix; nothing pushed");
+    }
     if (!a || typeof a.package !== "string" || !isSafePackageName(a.package) || typeof a.current !== "string" || !VERSION.test(a.current)
       || typeof a.target !== "string" || (a.target !== "removed" && !VERSION.test(a.target))
       || typeof a.strategy !== "string" || !STRATEGIES.has(a.strategy)) {

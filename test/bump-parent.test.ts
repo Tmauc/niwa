@@ -35,7 +35,10 @@ describe.skipIf(!CAN_RUN)("bump: parent upgrades for transitive majors", () => {
       "parent-a 2.0.3->2.1.0 (in-range)",
       "parent-b 9.1.0->9.2.2 (in-range)",
     ]);
-    for (const a of r.applied) expect(a.detail).toContain("leaf 7.3.0");
+    for (const a of r.applied) {
+      expect(a.detail).toContain("leaf 7.3.0");
+      expect(a.parentFix).toEqual({ package: "leaf", current: "7.3.0" });
+    }
     const lock = await f.git("show", `${r.commit}:package-lock.json`);
     expect(lock).not.toContain('"version": "7.3.0"');
     expect(lock).toContain('"version": "8.1.1"');
@@ -67,12 +70,15 @@ describe.skipIf(!CAN_RUN)("bump: parent upgrades for transitive majors", () => {
       lockfileVersion: 3,
       packages: {
         "": {},
-        ...Object.fromEntries(Object.entries(pkgs).map(([n, p]) => [`node_modules/${n}`, {
-          version: p.version,
-          resolved: `https://registry.npmjs.org/${n}/-/${n}-${p.version}.tgz`,
-          integrity: `sha512-${n}-${p.version}`,
-          ...(p.deps ? { dependencies: p.deps } : {}),
-        }])),
+        ...Object.fromEntries(Object.entries(pkgs).map(([path, p]) => {
+          const n = path.split("node_modules/").at(-1)!;
+          return [`node_modules/${path}`, {
+            version: p.version,
+            resolved: `https://registry.npmjs.org/${n}/-/${n}-${p.version}.tgz`,
+            integrity: `sha512-${n}-${p.version}`,
+            ...(p.deps ? { dependencies: p.deps } : {}),
+          }];
+        })),
       },
     });
     writeFileSync(join(f.repo, "package-lock.json"), lockOf({
@@ -83,15 +89,22 @@ describe.skipIf(!CAN_RUN)("bump: parent upgrades for transitive majors", () => {
       leaf: { version: "7.3.0" },
       other: { version: "1.0.0" },
     }));
+    mkdirSync(join(f.repo, "sub"));
+    const sub = "sub/package-lock.json";
+    const subLock = (version: string) => lockOf({ "parent-a": { version: "2.1.0", deps: { leaf: "^8.0.0" } }, leaf: { version } });
+    writeFileSync(join(f.repo, sub), subLock("8.0.0"));
     git("add", "-A");
     const base = git("commit-tree", git("write-tree"), "-p", git("rev-parse", "HEAD"), "-m", "base");
-    const makeCand = (otherVersion: string) => {
+    const makeCand = (otherVersion: string, subVersion = "8.0.0", keepOld?: "both" | "leaf") => {
+      writeFileSync(join(f.repo, sub), subLock(subVersion));
       writeFileSync(join(f.repo, "package-lock.json"), lockOf({
         "gp-a": { version: "1.0.0", deps: { "parent-a": "^2.0.0" } },
         "gp-b": { version: "1.0.0", deps: { "parent-b": "^9.0.0" } },
         "parent-a": { version: "2.1.0", deps: { leaf: "^8.0.0" } },
         "parent-b": { version: "9.2.2", deps: { leaf: "^8.0.0" } },
         leaf: { version: "8.1.1" },
+        ...(keepOld === "both" ? { "other/node_modules/parent-a": { version: "2.0.3", deps: { leaf: "^7.0.0" } } } : {}),
+        ...(keepOld ? { "other/node_modules/leaf": { version: "7.3.0" } } : {}),
         other: { version: otherVersion },
       }));
       git("add", "-A");
@@ -125,13 +138,41 @@ else process.exit(1);
       preExistingFailures: [], reasons: [],
     };
     const receiptFile = join(f.root, "out/propose-receipt.json");
+    const submit = () => propose(receiptFile, { ...f.env, PATH: `${bin}${delimiter}${f.env.PATH}` });
     mkdirSync(join(f.root, "out"), { recursive: true });
     writeFileSync(receiptFile, JSON.stringify({ ...receiptBase, commit: makeCand("1.0.0") }));
-    const pr = await propose(receiptFile, { ...f.env, PATH: `${bin}${delimiter}${f.env.PATH}` });
+    const pr = await submit();
     expect(pr.url).toBe(`https://github.com/${TEST_OWNER}/fixture/pull/7`);
 
+    const remaining = ["high npm|leaf|8.0.0 in sub/package-lock.json"];
+    const partial = { ...receiptBase, remaining, commit: makeCand("1.0.0") };
+    writeFileSync(receiptFile, JSON.stringify(partial));
+    await expect(submit()).rejects.toThrow(/malformed receipt/);
+    writeFileSync(receiptFile, JSON.stringify({ ...partial, partial: true }));
+    expect((await submit()).url).toBe(pr.url);
+
+    const actions = receiptBase.applied.map(a => ({ ...a, parentFix: { package: "leaf", current: "7.3.0" } }));
+    const unproven = { ...actions[0]!, lockfile: sub };
+    writeFileSync(receiptFile, JSON.stringify({ ...receiptBase, applied: [...actions, unproven], commit: makeCand("1.0.0") }));
+    await expect(submit()).rejects.toThrow(/lockfile/i);
+    for (const keep of ["both", "leaf"] as const) {
+      writeFileSync(receiptFile, JSON.stringify({ ...receiptBase, applied: actions, commit: makeCand("1.0.0", "8.0.0", keep) }));
+      await expect(submit()).rejects.toThrow(/still locked/i);
+    }
+
+    // A direct patch here must not make leaf a direct target in the other lockfile.
+    const multi = {
+      ...receiptBase, changedFiles: ["package-lock.json", sub],
+      applied: [...receiptBase.applied, { ...receiptBase.applied[0], key: "sub", lockfile: sub,
+        package: "leaf", current: "8.0.0", target: "8.1.1", detail: "lockfile only" }],
+    };
+    writeFileSync(receiptFile, JSON.stringify({ ...multi, commit: makeCand("1.0.0", "8.1.1") }));
+    expect((await submit()).url).toBe(pr.url);
+    writeFileSync(receiptFile, JSON.stringify({ ...receiptBase, changedFiles: multi.changedFiles, commit: makeCand("1.0.0", "8.1.1") }));
+    await expect(submit()).rejects.toThrow(/lockfile/i);
+
     writeFileSync(receiptFile, JSON.stringify({ ...receiptBase, commit: makeCand("2.0.0") }));
-    await expect(propose(receiptFile, { ...f.env, PATH: `${bin}${delimiter}${f.env.PATH}` })).rejects.toThrow(/unrelated|major/i);
+    await expect(submit()).rejects.toThrow(/unrelated|major/i);
   }, E2E);
 
   test("bun lockfile: compareLockfiles allows parents moving a transitive dependency across majors", () => {
@@ -419,5 +460,216 @@ else process.exit(1);
     const d = r.decisions[0]!;
     expect(d.reason).toBe("major-needed");
     expect(d.detail).toContain("still accepts leaf 7.3.0");
+  }, E2E);
+
+  test("a parent cannot reuse another locked copy below the fix", async () => {
+    const f = await fixture({
+      specs: {
+        parent: { "1.0.0": { deps: { leaf: "^7.0.0" } }, "1.1.0": { deps: { leaf: "^8.0.0" } } },
+        leaf: { "7.0.0": flaw("8.1.1"), "8.0.0": flaw("8.1.1", "low"), "8.1.1": {} },
+      },
+      dependencies: { parent: "^1.0.0", leaf: "8.0.0" },
+      npm: { parent: "1.0.0", "parent/node_modules/leaf": "7.0.0", leaf: "8.0.0" },
+    });
+    const r = await f.bump({ commands: NPM, minSeverity: "high" });
+    expect([r.verdict, r.commit, r.applied]).toEqual(["nothing-fixable", null, []]);
+    expect(r.decisions[0]?.detail).toContain("still uses unfixed leaf 8.0.0");
+  }, E2E);
+
+  test("a shared parent uses the first release fixing both findings", async () => {
+    const f = await fixture({
+      specs: {
+        parent: {
+          "1.0.0": { deps: { alpha: "^1.0.0", beta: "^1.0.0" } },
+          "1.1.0": { deps: { beta: "^1.0.0" } },
+          "1.2.0": { deps: { alpha: "^1.0.0" } },
+          "1.3.0": {},
+        },
+        alpha: { "1.0.0": flaw("2.0.0"), "2.0.0": {} },
+        beta: { "1.0.0": flaw("2.0.0"), "2.0.0": {} },
+      },
+      dependencies: { parent: "^1.0.0" },
+      npm: { parent: "1.0.0", alpha: "1.0.0", beta: "1.0.0" },
+    });
+    const r = await f.bump({ commands: NPM });
+    expect([r.verdict, r.remaining, r.decisions]).toEqual(["pass", [], []]);
+    expect(new Set(r.applied.map(a => a.key)).size).toBe(2);
+    expect(r.applied.map(a => a.target)).toEqual(["1.3.0", "1.3.0"]);
+  }, E2E);
+
+  test("the importer peer range also constrains its development parent", async () => {
+    const devDependencies = { parent: "^1.0.0" };
+    const f = await fixture({
+      specs: {
+        parent: { "1.0.0": { deps: { leaf: "^7.0.0" } }, "1.1.0": {} },
+        leaf: { "7.0.0": flaw("8.0.0"), "8.0.0": {} },
+      },
+      devDependencies,
+      files: { "package.json": JSON.stringify({
+        name: "fixture", version: "1.0.0", devDependencies, peerDependencies: { parent: "~1.0.0 || ^2.0.0" },
+        scripts: { test: "node -e 0" },
+      }) },
+      npm: { parent: "1.0.0", leaf: "7.0.0" },
+    });
+    const r = await f.bump({ commands: NPM });
+    expect([r.verdict, r.applied]).toEqual(["nothing-fixable", []]);
+    expect(r.decisions[0]?.detail).toContain("~1.0.0 || ^2.0.0");
+  }, E2E);
+
+  test("a failed parent rescan preserves an independent patch in the same lockfile", async () => {
+    const f = await fixture({
+      specs: {
+        parent: { "1.0.0": { deps: { leaf: "^7.0.0" } }, "1.1.0": flaw("1.2.0") },
+        leaf: { "7.0.0": flaw("8.0.0"), "8.0.0": {} },
+        other: { "1.0.0": flaw("1.0.1"), "1.0.1": {} },
+      },
+      dependencies: { parent: "^1.0.0", other: "^1.0.0" },
+      npm: { parent: "1.0.0", leaf: "7.0.0", other: "1.0.0" },
+    });
+    const r = await f.bump({ commands: NPM });
+    expect([r.verdict, r.partial, r.applied.map(a => a.package)]).toEqual(["pass", true, ["other"]]);
+    expect(r.decisions.map(d => [d.package, d.reason])).toEqual([["leaf", "major-needed"]]);
+    expect(r.remaining).toEqual(["high npm|leaf|7.0.0 in package-lock.json"]);
+    expect(await f.git("show", `${r.commit}:package-lock.json`)).not.toContain('"version": "1.1.0"');
+  }, E2E);
+
+  test("optional dependencies take precedence and peer requirements still apply", async () => {
+    const f = await fixture({
+      specs: {
+        parent: {
+          "1.0.0": { deps: { leaf: "^7.0.0" } },
+          "1.1.0": { deps: { leaf: "^8.0.0" }, optional: { leaf: "^7.0.0" } },
+          "1.2.0": { deps: { leaf: "^8.0.0" }, peers: { leaf: "^7.0.0" } },
+          "1.3.0": {},
+        },
+        leaf: { "7.0.0": flaw("8.0.0"), "8.0.0": {} },
+      },
+      dependencies: { parent: "^1.0.0" },
+      npm: { parent: "1.0.0", leaf: "7.0.0" },
+    });
+    const r = await f.bump({ commands: NPM });
+    expect([r.verdict, r.applied.map(a => a.target)]).toEqual(["pass", ["1.3.0"]]);
+  }, E2E);
+
+  test("an npm alias for the leaf is not a dropped dependency", async () => {
+    const f = await fixture({
+      specs: {
+        parent: {
+          "1.0.0": { deps: { leaf: "^7.0.0" } },
+          "1.1.0": { deps: { alias: "npm:leaf@^7.0.0" } },
+          "1.2.0": {},
+        },
+        leaf: { "7.0.0": flaw("8.0.0"), "8.0.0": {} },
+      },
+      dependencies: { parent: "^1.0.0" },
+      npm: { parent: "1.0.0", leaf: "7.0.0" },
+    });
+    const r = await f.bump({ commands: NPM });
+    expect([r.verdict, r.applied.map(a => a.target), r.decisions]).toEqual(["pass", ["1.2.0"], []]);
+  }, E2E);
+
+  test("pnpm resolves a scoped alias to the locked package and version", () => {
+    const graph = parseLockfile("pnpm", Bun.YAML.stringify({
+      lockfileVersion: "9.0",
+      packages: { "parent@1.0.0": {}, "@lib/leaf@7.0.0": {} },
+      snapshots: { "parent@1.0.0": { dependencies: { alias: "@lib/leaf@7.0.0" } }, "@lib/leaf@7.0.0": {} },
+    }));
+    expect(graph.packages.get("parent@1.0.0")?.deps).toEqual([{ name: "@lib/leaf", version: "7.0.0" }]);
+  });
+
+  test("a rescan finding the same advisory on a new leaf is not a fix", async () => {
+    const affected = (fix: string) => ({ flaws: [{ id: "GHSA-shared", severity: "high" as const, fixed: [fix] }] });
+    const f = await fixture({
+      specs: {
+        parent: { "1.0.0": { deps: { leaf: "^7.0.0" } }, "1.1.0": { deps: { leaf: "^8.0.0" } } },
+        leaf: { "7.0.0": affected("8.0.0"), "8.0.0": {}, "8.1.0": affected("8.2.0") },
+      },
+      dependencies: { parent: "^1.0.0" },
+      npm: { parent: "1.0.0", leaf: "7.0.0" },
+    });
+    const r = await f.bump({ commands: NPM });
+    expect([r.verdict, r.commit]).toEqual(["fail", null]);
+    expect(r.reasons.join()).toContain("still vulnerable: leaf 8.1.0");
+  }, E2E);
+
+  test("a nested parent does not satisfy the root consumer's peer range", async () => {
+    const f = await fixture({
+      specs: {
+        parent: { "1.0.0": { deps: { leaf: "^7.0.0" } }, "1.0.1": { deprecated: "old" }, "1.1.0": {}, "1.2.0": {} },
+        leaf: { "7.0.0": flaw("8.0.0"), "8.0.0": {} },
+        friend: { "1.0.0": { peers: { parent: "~1.0.0 || ^1.2.0" } } },
+        gp: { "1.0.0": { deps: { parent: "1.0.1" } } },
+      },
+      dependencies: { parent: "^1.0.0", gp: "^1.0.0", friend: "^1.0.0" },
+      npm: { parent: "1.0.0", leaf: "7.0.0", gp: "1.0.0", "gp/node_modules/parent": "1.0.1", friend: "1.0.0" },
+    });
+    const r = await f.bump({ commands: NPM });
+    expect([r.verdict, r.applied.map(a => a.target)]).toEqual(["pass", ["1.2.0"]]);
+  }, E2E);
+
+  test("a named catalog constrains a shared parent before resolution", async () => {
+    const f = await fixture({
+      specs: {
+        gp: { "1.0.0": { deps: { parent: "^1.0.0" } } },
+        parent: { "1.0.0": { deps: { leaf: "^7.0.0" } }, "1.1.0": {} },
+        leaf: { "7.0.0": flaw("8.0.0"), "8.0.0": {} },
+      },
+      dependencies: { gp: "^1.0.0", parent: "catalog:stable" },
+      pnpm: { ".": { gp: ["^1.0.0", "1.0.0"], parent: ["catalog:stable", "1.0.0"] } },
+      files: { "pnpm-workspace.yaml": "catalogs:\n  stable:\n    parent: ~1.0.0\n" },
+    });
+    const r = await f.bump({ commands: PNPM });
+    expect([r.verdict, r.decisions[0]?.detail]).toEqual(["nothing-fixable", expect.stringContaining("~1.0.0")]);
+  }, E2E);
+
+  test("stable 0.x parents stay on their minor even when a wider range accepts more", async () => {
+    const f = await fixture({
+      specs: {
+        parent: { "0.4.0": { deps: { leaf: "^7.0.0" } }, "0.4.1-rc.0": {}, "0.5.0": {} },
+        leaf: { "7.0.0": flaw("8.0.0"), "8.0.0": {} },
+      },
+      dependencies: { parent: "^0.4.0 || 0.4.1-rc.0 || ^0.5.0" },
+      npm: { parent: "0.4.0", leaf: "7.0.0" },
+    });
+    const r = await f.bump({ commands: NPM });
+    expect([r.verdict, r.decisions.map(d => d.reason)]).toEqual(["nothing-fixable", ["major-needed"]]);
+  }, E2E);
+
+  test("a workspace-only dependency is never pinned to a registry parent", async () => {
+    const f = await fixture({
+      specs: {
+        parent: { "1.0.0": { deps: { leaf: "^7.0.0" } }, "1.1.0": {} },
+        leaf: { "7.0.0": flaw("8.0.0"), "8.0.0": {} },
+      },
+      dependencies: { parent: "workspace:*" },
+      pnpm: { ".": { parent: ["workspace:*", "1.0.0"] } },
+    });
+    const r = await f.bump({ commands: PNPM });
+    expect([r.verdict, r.decisions.map(d => d.reason)]).toEqual(["nothing-fixable", ["major-needed"]]);
+    expect(r.decisions[0]?.detail).toContain("cannot verify");
+  }, E2E);
+
+  test("a second workspace pin blocks the whole group with one decision for the leaf", async () => {
+    const f = await fixture({
+      specs: {
+        first: { "1.0.0": { deps: { leaf: "^7.0.0" } }, "1.1.0": {} },
+        second: { "1.0.0": { deps: { leaf: "^7.0.0" } }, "1.1.0": {} },
+        leaf: { "7.0.0": flaw("8.0.0"), "8.0.0": {} },
+      },
+      pnpm: {
+        ".": {},
+        "packages/a": { first: ["^1.0.0", "1.0.0"], second: ["^1.0.0", "1.0.0"] },
+        "packages/b": { second: ["1.0.0", "1.0.0"] },
+      },
+      files: {
+        "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+        "packages/a/package.json": JSON.stringify({ name: "a", dependencies: { first: "^1.0.0", second: "^1.0.0" } }),
+        "packages/b/package.json": JSON.stringify({ name: "b", dependencies: { second: "1.0.0" } }),
+      },
+    });
+    const r = await f.bump({ commands: PNPM });
+    expect([r.verdict, r.applied, r.commit]).toEqual(["nothing-fixable", [], null]);
+    expect(r.decisions.map(d => [d.package, d.reason])).toEqual([["leaf", "major-needed"]]);
+    expect(r.decisions[0]?.detail).toContain("second@1.0.0");
   }, E2E);
 });

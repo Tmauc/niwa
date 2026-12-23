@@ -30,9 +30,10 @@ export function tempDir(prefix = "teire-bump-test-") {
 export interface Release {
   publishedAt?: string;
   deps?: Record<string, string>;
+  optional?: Record<string, string>;
   peers?: Record<string, string>;
   /** Severity and fixed versions, one entry per advisory. */
-  flaws?: { severity: "critical" | "high" | "medium" | "low"; fixed: string[]; malware?: boolean }[];
+  flaws?: { id?: string; severity: "critical" | "high" | "medium" | "low"; fixed: string[]; malware?: boolean }[];
   /** Newer major, as ido reports it. */
   newer?: string;
   /** Deprecation notice, as the npm registry reports it. */
@@ -67,6 +68,7 @@ function startRegistry(specs: Specs) {
       name, "dist-tags": { latest: list.at(-1)![0] }, time: Object.fromEntries(list.map(([v, r]) => [v, r.publishedAt ?? OLD])),
       versions: Object.fromEntries(list.map(([v, r]) => [v, {
         name, version: v, dependencies: r.deps ?? {}, ...(r.peers ? { peerDependencies: r.peers } : {}),
+        ...(r.optional ? { optionalDependencies: r.optional } : {}),
         ...(r.deprecated ? { deprecated: r.deprecated } : {}),
         dist: { tarball: tarball(name, v), integrity: tarballs.get(`${name}@${v}`)!.integrity },
       }])),
@@ -94,7 +96,7 @@ const add = (path, ids, direct) => {
   for (const key of keys) {
     const [, name, version] = key.split("|"), r = specs[name][version];
     packages[key] = { publishedAt: r.publishedAt ?? "${OLD}", deprecated: null, withdrawn: false, newer: r.newer ? [{ version: r.newer, publishedAt: "${OLD}" }] : [],
-      advisories: (r.flaws ?? []).map((f, i) => ({ id: "GHSA-" + version + "-" + i, aliases: [], malware: Boolean(f.malware), severity: f.severity, summary: "", fixed: f.fixed })) };
+      advisories: (r.flaws ?? []).map((f, i) => ({ id: f.id ?? "GHSA-" + version + "-" + i, aliases: [], malware: Boolean(f.malware), severity: f.severity, summary: "", fixed: f.fixed })) };
   }
   if (!keys.some(k => k.endsWith("|${blindTo}"))) lockfiles.push({ path, ecosystem: "npm", packages: keys, direct: keys.filter(k => direct.includes(k.split("|")[1])), directKnown: true, unchecked: [] });
 };
