@@ -61,12 +61,17 @@ export async function fix(item: number, env: Env): Promise<Fixed> {
     };
     const out: string[] = [];
     // Only the kata with an apply script; the keys of the others stay for a worker.
-    const fixable = (await execute([niwa, "list"], dir, reducedEnv(env), 60_000)).stdout.split(/\r?\n/).filter(l => l.includes("(niwa apply:")).map(l => l.slice(0, 4));
+    const list = await execute([niwa, "list"], dir, reducedEnv(env), 60_000);
+    if (list.code !== 0 || list.timedOut || list.truncated) throw new Error(`niwa list failed (exit ${list.code}): ${redact(list.stderr).trim().slice(-500)}`);
+    const fixable = list.stdout.split(/\r?\n/).filter(l => l.includes("(niwa apply:")).map(l => l.slice(0, 4));
     for (const kata of katas.filter(k => fixable.includes(k))) out.push(await run(["apply", kata, "--write"], [0]));
     const text = redact(out.join("\n")).slice(-20_000);
 
     const present = new Set<string>();
-    for (const row of JSON.parse(await run(["check", ...katas, "--json"], [0, 1])) as { status: string; findings: { key: string }[]; ignored?: { key: string }[] }[]) {
+    const rows = JSON.parse(await run(["check", ...katas, "--json"], [0, 1])) as { kata: string; status: string; findings: { key: string }[]; ignored?: { key: string }[] }[];
+    // A kata that checked nothing would make its findings look fixed.
+    for (const kata of katas) if (!rows.some(r => r.kata === kata && (r.status === "ok" || r.status === "findings"))) throw new Error(`niwa could not check the result: ${kata}`);
+    for (const row of rows) {
       if (row.status === "error") throw new Error("niwa could not check the result");
       for (const f of [...row.findings, ...(row.ignored ?? [])]) present.add(f.key);
     }

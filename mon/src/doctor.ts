@@ -52,7 +52,9 @@ export function bypasses(files: Record<string, string>, gate: string): Bypass[] 
     const hosts = (pattern: RegExp, ignored: string[] = []) => {
       const count = new Map<string, number>();
       for (const line of lines)
-        for (const [, url] of line.matchAll(pattern)) {
+        for (const [, raw] of line.matchAll(pattern)) {
+          // Yarn 2 and later write some of them encoded.
+          const url = /^https?%3A/i.test(raw!) ? decode(raw!) : raw;
           const host = URL.parse(url!)?.host ?? "?";
           if (foreign(url!) && !ignored.includes(host)) count.set(host, (count.get(host) ?? 0) + 1);
         }
@@ -82,13 +84,22 @@ export function bypasses(files: Record<string, string>, gate: string): Bypass[] 
     } else if (/^requirements[\w.-]*\.txt$/.test(file)) match(/^\s*(?:(?:-i|--index-url|--extra-index-url|-f|--find-links)[=\s]+|.*@\s*|-e\s+)?((?:git\+|https?:)\S+)/, () => "index or direct URL:");
     // npm asks its own registry for URLs of registry.npmjs.org (replace-registry-host, on by default).
     else if (file === "package-lock.json" || file === "npm-shrinkwrap.json") hosts(/"resolved":\s*"((?:https?|git\+\w+):[^"]+)"/g, ["registry.npmjs.org"]);
-    else if (file === "yarn.lock") hosts(/resolved\s+"(https?:[^"]+)"/g);
-    else if (file === "pnpm-lock.yaml") hosts(/(?:tarball|repo):\s*["']?((?:https?|git\+\w+):[^,}\s"']+)/g);
+    else if (file === "yarn.lock") hosts(/(?:resolved\s+"|resolution:\s*"(?:@?[^"@]+@)|__archiveUrl=)(https?(?::|%3A)[^"&]+)/gi);
+    else if (file === "pnpm-lock.yaml") hosts(/(?:tarball|repo|url):\s*["']?((?:https?|git\+\w+):[^,}\s"']+)/g);
     else if (file === "bun.lock") hosts(/"((?:https?|git\+\w+):[^"]+)"/g);
     else if (file === "uv.lock") hosts(/(?:url|git)\s*=\s*"(https?:[^"]+)"/g);
     else if (file === "Cargo.lock") hosts(/source\s*=\s*"(?:(?:git|sparse)\+|registry\+(?!https:\/\/github\.com\/rust-lang\/crates\.io-index"))(https?:[^"]+)"/g);
   }
   return out;
+}
+
+/** As written when it is not a valid encoding: never a crash on a hostile lockfile. */
+function decode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
 }
 
 const NAMES = [".npmrc", ".yarnrc", ".yarnrc.yml", "pnpm-workspace.yaml", "bunfig.toml", "package.json", "pyproject.toml", "uv.toml", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "uv.lock", "Cargo.lock"];

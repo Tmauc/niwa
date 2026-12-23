@@ -26,6 +26,7 @@ export interface AgentConfigSpec {
   strip: (current: Json) => Json;
   /** mon's hook as registered in this JSON object. */
   find: (current: Json) => Json | undefined;
+  partial: (current: Json) => boolean;
 }
 
 const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -61,6 +62,11 @@ function matcherSpec(key: string, handler: Json, owns: (hook: Json) => boolean) 
   function find(current: Json): Json | undefined {
     return groups(current).flatMap((g) => (isObj(g) ? arr(g.hooks) : [])).find(mine) as Json | undefined;
   }
+  /** Registered, but never under a matcher of every tool: the calls it does not name are not judged. */
+  function partial(current: Json): boolean {
+    const holders = groups(current).filter((g): g is Json => isObj(g) && arr(g.hooks).some(mine));
+    return holders.length > 0 && !holders.some((g) => g.matcher === undefined || ["", "*", ".*"].includes(String(g.matcher)));
+  }
   function strip(current: Json): Json {
     const out = { ...current };
     const previous = current[key];
@@ -86,7 +92,7 @@ function matcherSpec(key: string, handler: Json, owns: (hook: Json) => boolean) 
     const PreToolUse = [...groups(base), { matcher: "*", hooks: [handler] }];
     return { ...base, [key]: { ...section, PreToolUse } };
   }
-  return { merge, strip, find };
+  return { merge, strip, find, partial };
 }
 
 /** Pure specs for the three coding agents across Linux, macOS, and Windows. */
@@ -380,9 +386,17 @@ export function probeAgentHooks(env: Env = process.env, root = join(import.meta.
       const spec = specs.find((s) => s.agent === agent)!;
       let registered: Json | undefined;
       try {
-        registered = spec.find(settings(readFileSync(spec.path)) ?? {});
-      } catch {
-        // No settings, or not readable: not registered.
+        const current = existsSync(spec.path) ? settings(readFileSync(spec.path)) ?? {} : {};
+        registered = spec.find(current);
+        if (spec.partial(current)) {
+          ok = false;
+          lines.push(`✗ hook ${agent}: in ${spec.path}, its matcher does not cover every tool, the others are not guarded: run mon install --agents`);
+          continue;
+        }
+      } catch (error) {
+        ok = false;
+        lines.push(`✗ hook ${agent}: ${spec.path} is not readable (${(error as Error).message}), nothing says it is guarded`);
+        continue;
       }
       if (!registered && installed.includes(agent)) {
         ok = false;
@@ -426,7 +440,7 @@ export function probeAgentHooks(env: Env = process.env, root = join(import.meta.
           ? badJson.decision === "deny"
           : (badJson.hookSpecificOutput as Json | undefined)?.permissionDecision === "deny");
       if (safeOk && badOk) {
-        lines.push(`✓ hook ${agent}: allows safe call, denies remote-exec${registered ? ` (registered in ${spec.path})` : " (not registered yet: run mon install --agents)"}`);
+        lines.push(registered ? `✓ hook ${agent}: allows safe call, denies remote-exec (registered in ${spec.path})` : `- hook ${agent}: works, but is not registered, so nothing is guarded: run mon install --agents if you use it`);
       } else {
         ok = false;
         lines.push(`✗ hook ${agent}: unexpected response (safe ${safe.exit}, bad ${bad.exit})${registered ? `. ${spec.path} names a Bun or a folder that moved? Run mon install --agents` : ""}`);
@@ -438,5 +452,6 @@ export function probeAgentHooks(env: Env = process.env, root = join(import.meta.
   } finally {
     rmSync(tempPolicyDir, { recursive: true, force: true });
   }
-  return { ok, lines, ...(anyRegistered ? { mode: modeLine(env) } : {}) };
+  const mode = anyRegistered ? modeLine(env) : undefined;
+  return { ok: ok && !mode?.startsWith("✗"), lines, ...(mode ? { mode } : {}) };
 }

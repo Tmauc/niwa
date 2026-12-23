@@ -51,6 +51,23 @@ export function advise(local: PullRequest["local"], github: PullRequest["github"
   return local === "pass" || (local === "no-check" && github === "green") ? "merge" : "check by hand";
 }
 
+interface NiwaResult { kata: string; scope?: string; status: string; reason?: string }
+/** What a machine without the thing to check is expected to say. A missing tool or missing facts are not in there. */
+const EXPECTED_SKIP = /^(?:disabled in the config|no repository|application container|image-based system)|nothing (?:to check|niwa knows how to read)|not applicable|no (?:cloud context|kubectl)/;
+
+/** Kata (or one of their scopes) niwa checked nowhere, for a reason that is not the machine's nature: exit 0 all the same, so nothing else would tell. */
+export function skippedWhole(results: NiwaResult[], github: boolean): [kata: string, reason: string][] {
+  // By scope: with a machine part that ran, gitleaks missing on every repository would go unsaid.
+  return [...Map.groupBy(results, r => `${r.kata} ${r.scope ?? ""}`).values()].flatMap((list): [string, string][] => {
+    const { kata } = list[0]!;
+    // Facts of repositories: only the machine that follows GitHub collects them.
+    if (!github && (kata === "K013" || kata === "K019")) return [];
+    if (!list.every(r => r.status === "skipped")) return [];
+    const why = list.map(r => r.reason ?? "").find(r => !EXPECTED_SKIP.test(r));
+    return why === undefined ? [] : [[kata, why]];
+  });
+}
+
 /** One run at a time: a second one would save a run in the middle of the first. Only a dead/empty lock over 3 hours old is recovered. */
 function isAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
@@ -130,6 +147,7 @@ export async function daily(o: Options, env: Env, checkPr: typeof prCheck = prCh
     if (report.to?.id !== saved) throw new Error(`niwa report returned a different run (${report.to?.id ?? "unknown"}) than saved (${saved})`);
     for (const e of report.errors) missing.push(`${e.kata}${e.label ? ` (${e.label})` : ""}: ${say(e.error)}`);
     if (report.incomplete && !report.errors.length) missing.push(m.missing.incomplete);
+    missing.push(...skippedWhole(JSON.parse(check.stdout) as NiwaResult[], o.github).map(([kata, reason]) => m.missing.skipped(kata, say(reason))));
     if (report.notRechecked.length) missing.push(m.missing.notRechecked(report.notRechecked.length));
     const html = await execute([niwa, "report", "--format", "html"], dir, local, 120_000, 64_000_000);
     const page = [0, 1, 3].includes(html.code ?? -1) && !html.truncated && html.stdout.startsWith("<!DOCTYPE html>") ? save("report.html", html.stdout) : null;
@@ -233,6 +251,7 @@ async function dependabot(o: Options, run: Run, checkPr: typeof prCheck): Promis
       if (!PROPOSAL_TITLE.test(title) || !REPO.test(repository?.name ?? "") || !Number.isSafeInteger(number)) continue;
       proposals.push({ repo: repository.name, number, url: `https://github.com/${owner}/${repository.name}/pull/${number}` });
     }
+    if (mine.length === LIMIT) run.missing.push(m.proposalLimit(LIMIT));
   } catch (error) { run.missing.push(m.dependabot(run.say(String(error)))); }
   let found: { number: number; title: string; url: string; repository: { name: string } }[];
   try {
@@ -243,7 +262,8 @@ async function dependabot(o: Options, run: Run, checkPr: typeof prCheck): Promis
     return { pullRequests: [], waiting: 0, proposals };
   }
   if (found.length === LIMIT) run.missing.push(m.dependabotLimit(LIMIT));
-  const CACHE_VERSION = 1, CACHE_TTL_MS = 7 * 86_400_000, VALID_VERDICTS = new Set<PrReceipt["verdict"]>(["pass", "fail", "no-check"]);
+  // 2: a pull request whose checks proved nothing is no longer a "pass".
+  const CACHE_VERSION = 2, CACHE_TTL_MS = 7 * 86_400_000, VALID_VERDICTS = new Set<PrReceipt["verdict"]>(["pass", "fail", "no-check"]);
   type CachedPr = { head: string; verdict: PrReceipt["verdict"]; version: number; at: string };
   let seen: Record<string, CachedPr> = {};
   try {

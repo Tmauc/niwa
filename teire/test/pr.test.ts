@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createSandbox, githubAuthEnv, planCommands, prCheck, prSandboxArgv } from "../src/pr";
+import { createSandbox, githubAuthEnv, planCommands, prCheck, prSandboxArgv, proves } from "../src/pr";
 import { startRegistryProxy } from "../src/proxy";
 import { networkInterfaces, tmpdir } from "node:os";
 
@@ -24,6 +24,16 @@ describe("planCommands", () => {
   test("nothing known (Docker or Actions only): nothing to run", () => {
     expect(planCommands(dir(["Dockerfile"]))).toEqual([]);
   });
+});
+
+test("only a check that ran something proves a pull request: never the install alone", () => {
+  for (const install of ["pnpm install --frozen-lockfile", "npm ci", "bun install --frozen-lockfile", "uv sync --frozen", "uv venv -q .venv", "uv pip install -q -r requirements.txt"]) expect([install, proves(install, {}, "")]).toEqual([install, false]);
+  for (const output of ["collected 0 items", "Ran 0 tests in 0.000s", "  0 passing (1ms)", " Tests  0 passed (0)", "no tests ran in 0.01s", "No test files found"]) expect([output, proves("pnpm run test", { test: "x" }, `a\n${output}\nb`)]).toEqual([output, false]);
+  expect(proves("pnpm run test", { test: "echo ok" }, "ok")).toBe(false);
+  for (const output of ["10 passing (1s)", "Tests  20 passed (20)", "collected 10 items", "Ran 30 tests"]) expect([output, proves("pnpm run test", { test: "vitest" }, output)]).toEqual([output, true]);
+  // A repository whose only script is "check" has a check.
+  expect(planCommands(dir(["pnpm-lock.yaml"], { check: "x" }))).toEqual(["pnpm install --frozen-lockfile", "pnpm run check"]);
+  expect(planCommands(dir(["pnpm-lock.yaml"], { check: "x", test: "x" }))).toEqual(["pnpm install --frozen-lockfile", "pnpm run test"]);
 });
 
 describe("githubAuthEnv", () => {

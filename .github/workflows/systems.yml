@@ -68,6 +68,8 @@ jobs:
                 console.log(`${who} ${r.status.padEnd(8)} ${tail}${label ? `  (${label.trim()})` : ""}`);
                 if (r.status === "error") console.log(`::error title=${r.kata} [${r.scope ?? "-"}]::${esc(r.error ?? "error")}`);
               }
+              // Exit 0 as well: a run where everything is skipped has checked nothing.
+              if (!results.some((r) => r.status === "ok" || r.status === "findings")) throw new Error("no kata checked anything");
               for (const r of results) {
                 console.log(`::group::${r.kata} [${r.scope ?? "-"}]${r.label ? ` ${r.label}` : ""} (${r.status})`);
                 if (r.error) console.log(`  error: ${r.error}`);
@@ -75,8 +77,9 @@ jobs:
                 for (const f of r.findings ?? []) console.log(`  ${f.rule} [${f.severity ?? "unrated"}]${f.path ? ` ${f.path}` : ""}  ${f.message}`);
                 console.log("::endgroup::");
               }
-            ' || { echo "::error::failed to parse JSON output"; head -n 50 "$out"; }
+            ' || { echo "::error::failed to parse JSON output"; head -n 50 "$out"; exit 1; }
           else
             echo "::error::empty stdout from $launcher"
+            exit 1
           fi
           [ "$code" -le 1 ]

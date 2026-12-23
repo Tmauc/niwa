@@ -148,3 +148,10 @@ source = "git+https://github.com/org/crate?token=TOK5#abc"
     expect(reqUnchecked.join(" ")).not.toContain("TOK");
   });
 });
+
+test("a source ido does not know is a problem, never a package left out in silence", async () => {
+  const problems = async (path: string, text: string) => (await parseLockfile(path, { text, path, read: async () => undefined, below: [] })).problems;
+  expect(await problems("uv.lock", 'version = 1\n[[package]]\nname = "foo"\nversion = "1.0.0"\nsource = { ipfs = "x" }\n')).toEqual(["source not understood: foo"]);
+  expect(await problems("Cargo.lock", 'version = 4\n[[package]]\nname = "foo"\nversion = "1.0.0"\nsource = "custom+https://example.com"\n')).toEqual(["source not understood: foo"]);
+  expect(await problems("yarn.lock", '__metadata:\n  version: 8\n"foo@jsr:1.0.0":\n  version: 1.0.0\n  resolution: "foo@jsr:1.0.0"\n')).toEqual(["source not understood: foo"]);
+});

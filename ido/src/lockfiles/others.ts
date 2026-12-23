@@ -23,6 +23,7 @@ export const cargo: Parser = async (file) => {
     else if (source === undefined) for (const d of asArray(p.dependencies)) declared.add(String(d).split(" ").slice(0, 2).join(" "));
     else if (/^(?:registry|sparse)\+/.test(source)) packages.push({ name: p.name, version: p.version, private: cratesIoReplaced || !PUBLIC.has(source) });
     else if (/^git\+/.test(source)) unchecked.push(uncheckedEntry(p.name, "git"));
+    else problems.push(`source not understood: ${p.name}`);
   }
   // "name", or "name version" when several versions are locked.
   const direct = packages.filter((p) => declared.has(p.name) || declared.has(`${p.name} ${p.version}`));

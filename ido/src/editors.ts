@@ -143,6 +143,7 @@ function parseOsvZip(bytes: Uint8Array): MaliciousExtension[] {
   if (jsonEntries.length === 0) throw new Error("OSV export is empty");
 
   const maliciousMap = new Map<string, MaliciousExtension>();
+  let about = false;
   for (const entry of jsonEntries) {
     let text: string;
     try {
@@ -166,6 +167,7 @@ function parseOsvZip(bytes: Uint8Array): MaliciousExtension[] {
       const pkg = asObject(affected.package);
       const ecosystem = asString(pkg.ecosystem);
       if (ecosystem !== "VSCode" && !ecosystem?.startsWith("VSCode:")) continue;
+      about = true;
       const id = normalizeExtensionId(pkg.name);
       if (!id) continue;
 
@@ -182,6 +184,8 @@ function parseOsvZip(bytes: Uint8Array): MaliciousExtension[] {
       mergeMalicious(maliciousMap, { id, versions: unbounded ? null : explicit, advisory });
     }
   }
+  // Valid, but of something else: no bad extension in there means nothing.
+  if (!about) throw new Error("OSV export holds no VSCode extension");
   return [...maliciousMap.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
