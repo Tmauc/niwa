@@ -244,8 +244,10 @@ export const fingerprint = (params: Record<string, unknown>) =>
  * real paths, sorted (none: no key, as before). An exclusion that changes nothing read still counts:
  * at worst a configChange (findings not rechecked), never a finding resolved by mistake.
  */
-export function perimeter(kata: Kata, params: Record<string, unknown>): string {
-  const { roots, exclude, repo, ...own } = params;
+export function perimeter(kata: Kata, params: Record<string, unknown>, scope?: Scope): string {
+  const { roots, exclude, repo, ...rest } = params;
+  // K003 repo scope reclassified generic test matches into SECRET-TEST: pre-change runs must not resolve vanished SECRET keys.
+  const own = kata.id === "K003" && scope === "repo" ? { ...rest, rulesVersion: 2 } : rest;
   if (!kata.readsRoots) return fingerprint(own);
   const real = (dirs: unknown) => [...new Set(Array.isArray(dirs) ? (dirs as string[]).map(realPath) : [])].sort();
   const out = real(exclude);
@@ -274,7 +276,7 @@ export async function runCheck(
     controller,
   }: { scope?: Scope; identity?: Identity; timeoutMs?: number; controller?: CheckController } = {},
 ): Promise<CheckResult> {
-  const part = { scope, perimeter: perimeter(kata, params) };
+  const part = { scope, perimeter: perimeter(kata, params, scope) };
   const fail = (error: string): CheckResult => ({ kata: kata.id, target, identity: null, ...part, status: "error", findings: [], error: clean(error) });
   if (controller?.aborted) return fail("interrupted");
   if (!existsSync(target) || !statSync(target).isDirectory()) return fail(`missing target: ${target}`);
