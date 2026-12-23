@@ -1,0 +1,69 @@
+// Identity of a repository, computed exactly as niwa does (its src/identity.ts): the join key of the facts.
+import { basename } from "node:path";
+import { git as safeGit } from "./git";
+
+/** `id` goes into finding keys, `label` is what a report shows; `skip` when there is no stable identity. */
+export type Identity = { id: string; label: string } | { skip: string };
+
+/** The hardened git of git.ts; ok false on failure. */
+function git(dir: string, args: string[]): { ok: boolean; out: string } {
+  try {
+    return { ok: true, out: safeGit(dir, args).trim() };
+  } catch {
+    return { ok: false, out: "" };
+  }
+}
+
+/**
+ * A network remote URL as `host/path` in lower case, without scheme, credentials, port, query or
+ * trailing `.git`. Undefined for a local remote (path, file://), which says nothing stable.
+ */
+export function normalizeRemote(url: string): string | undefined {
+  const u = url.trim();
+  // A remote helper (`git::https://…`) or anything else unusual falls back to the root commit.
+  // A Windows path too (C:/repo, C:\repo, \\server\share, .\repo): git reads C:/x as a drive, not as host C.
+  if (/^(\/|\.\.?[\\/]|~|file:|[a-z]:[\\/]|\\)/i.test(u) || u.includes("::")) return undefined;
+  let host: string;
+  let path: string;
+  // A URL with a scheme is parsed as such only, never as scp: the authority ends at the first / ? or #.
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)(.*)$/i.exec(u);
+  const scp = /^(?:[^/@]+@)?([^/:]+):(.+)$/.exec(u);
+  if (u.includes("://")) {
+    if (!withScheme) return undefined;
+    [host, path] = [withScheme[1]!.replace(/^.*@/, "").replace(/:\d*$/, ""), withScheme[2]!];
+  } else if (scp) [host, path] = [scp[1]!, scp[2]!];
+  else return undefined;
+  path = path.split(/[?#]/)[0]!.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").replace(/\/+$/, "");
+  const id = `${host}/${path}`.toLowerCase();
+  // Safe by construction: credentials can only survive a misparse next to an @ or a :, so an id
+  // holding either (or anything but a plain host name) is refused.
+  return /^[a-z0-9.-]+\/[^\s|@:]+$/.test(id) ? id : undefined;
+}
+
+/** Oldest root commit reachable from `rev` (by commit time, then SHA), or undefined. */
+function rootCommit(dir: string, rev: string): string | undefined {
+  const { ok, out } = git(dir, ["rev-list", "--max-parents=0", "--format=%ct %H", ...(rev === "--all" ? ["--all"] : ["--end-of-options", rev])]);
+  if (!ok) return undefined;
+  const roots = out
+    .split("\n")
+    .filter((line) => line && !line.startsWith("commit "))
+    .map((line) => line.split(" ") as [string, string])
+    .sort(([ta, a], [tb, b]) => Number(ta) - Number(tb) || a.localeCompare(b));
+  return roots[0]?.[1];
+}
+
+/** origin, else the only remote, when it is a network one; else the oldest root commit; else skip. */
+export function repoIdentity(dir: string): Identity {
+  const remotes = git(dir, ["remote"]);
+  if (!remotes.ok) throw new Error(`git cannot read the repository: ${dir}`);
+  const names = remotes.out.split("\n").filter(Boolean);
+  const remote = names.includes("origin") ? "origin" : names.length === 1 ? names[0] : undefined;
+  const id = remote ? normalizeRemote(git(dir, ["remote", "get-url", "--end-of-options", remote]).out) : undefined;
+  if (id) return { id, label: id };
+  if (git(dir, ["rev-parse", "--is-shallow-repository"]).out === "true") return { skip: "shallow clone without remote" };
+  // HEAD first: other refs (an orphan branch, a fetched upstream) must not change the identity.
+  // --all only when HEAD is unborn (a new orphan branch), since a born HEAD always has a root.
+  const root = rootCommit(dir, "HEAD") ?? rootCommit(dir, "--all");
+  if (!root) return { skip: "no commit" };
+  return { id: `local:${root.slice(0, 12)}`, label: `${basename(dir)} (local · ${root.slice(0, 6)})` };
+}
