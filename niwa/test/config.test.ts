@@ -174,12 +174,35 @@ describe("CLI with a config", () => {
     const { code, out } = cli(["check", "K001", "--config", withConfig({ roots: [root] })], tempDir());
     expect(code).toBe(1);
     const lines = out.trim().split("\n");
-    expect(lines[0]).toMatch(/^✗ K001 .*: 2 targets \(\d+: high 1, medium \d+, low \d+\)$/);
+    expect(lines[0]).toMatch(/^! K001 .*: 2 targets \(\d+: high 1, medium \d+, low \d+\)$/);
     expect(lines.filter((l) => l.includes("[high]"))).toEqual([expect.stringContaining("DOCKER-PIPE [high] Dockerfile:2")]);
     expect(out).not.toContain("[medium]");
     expect(out).not.toContain("github.com/acme/a");
     expect(out).toMatch(/findings across 2 targets, not detailed \(medium \d+, low \d+\)/);
     expect(lines.length).toBeLessThanOrEqual(4);
+  });
+
+  test("several kata, text output: what to do first, then one line per kata; --verbose keeps every finding", () => {
+    const root = tempDir();
+    for (const name of ["a", "b"]) {
+      const dir = tree(join(root, name), { "package.json": "{}", Dockerfile: "FROM node:22.1.0\nRUN curl -s https://x.example/i.sh | sh\nRUN curl -s https://x.example/j.sh | sh\n" });
+      Bun.spawnSync(["git", "init", "-q", dir]);
+      Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", `https://github.com/acme/${name}.git`]);
+    }
+    const args = ["check", "K001", "K004", "K013", "--config", withConfig({ roots: [root] })];
+    const { code, out } = cli(args, tempDir());
+    expect(code).toBe(1);
+    expect(out.split("\n\n").map((s) => s.split("\n")[0])).toEqual([
+      "To look at first:", "Less urgent:", "Nothing to report:", "Skipped:", expect.stringMatching(/^No check failed, some were skipped\. \d+ findings: high 4, medium \d+, low \d+\.$/),
+    ]);
+    // Same rule, same file: shown once, with how many more.
+    expect(out.split("\n").filter((l) => l.includes("[high]"))).toEqual(["a", "b"].map((name) => `  [high] K001 DOCKER-PIPE  github.com/acme/${name} Dockerfile:2`));
+    expect(out).toContain("and 1 more of this rule there (high 1): niwa check K001");
+    expect(out).toMatch(/\n {2}K001 Hardened install baseline {2}medium \d+, low \d+\n/);
+    expect(out).toContain("\n  K004 Repository hygiene\n");
+    expect(out).toContain("\n  K013 Dependency health: no facts file");
+    expect(out).not.toContain("✗");
+    expect(cli([...args, "--verbose"], tempDir()).out).toContain("[medium]");
   });
 
   test("an invalid config exits 2 with a clear message, from --config or NIWA_CONFIG", () => {

@@ -504,7 +504,8 @@ function checkDocker(home: string, env: Env, params: Params, tracker: Tracker): 
             ),
           ];
         }
-        return [];
+        if (parsed) return [];
+        tracker.unread.push("docker system df (unreadable answer)");
       }
     }
   }

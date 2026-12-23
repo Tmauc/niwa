@@ -17,6 +17,7 @@
 | `SECRET` | repository | high | a secret found by gitleaks (`id` = gitleaks rule), kept individual whenever the rule is provider-specific/unknown, the value looks like a real provider token or plausible private key, or the file is not test code; the message gives what to put in `.gitleaksignore` or in the niwa config for a false positive (below) |
 | `SECRET-TEST` | repository | low | low-risk matches in test code, grouped once per repository and per group (`id`: `generic-api-key` or `private-key-stub`), with match count, file count, sample file names, how to inspect (`gitleaks dir <file> --redact`), and how to ignore the group; never silent and never counted as clean |
 | `KUBE-PROD` | machine | high | `kubectl config current-context` designates production |
+| `UNREAD` | machine | low | `kubectl config current-context` fails for another reason than having no context: the active context is unknown (`id` = `kubectl`) |
 | `GCLOUD-PROD` | machine | high | the active gcloud configuration or its project designates production (`~/.config/gcloud`, `%APPDATA%\gcloud`, `$CLOUDSDK_CONFIG`, `$CLOUDSDK_ACTIVE_CONFIG_NAME`, `$CLOUDSDK_CORE_PROJECT`) |
 | `AWS-PROD` | machine | high | the active profile (`$AWS_PROFILE`, otherwise `$AWS_DEFAULT_PROFILE`, otherwise `default`) designates production by its name, or by the `role_arn`, `source_profile`, `sso_account_name`, `sso_session` or `sso_role_name` of its section in `~/.aws/config` (`$AWS_CONFIG_FILE`) |
 

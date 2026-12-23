@@ -321,6 +321,10 @@ function linux(params: Params, givenEnv: Env, root = "/"): Outcome {
         "root filesystem encryption state could not be determined (lsblk missing, failed, or ZFS encryption unknown). Verify with lsblk -f.",
         undefined, "disk-encryption"));
     }
+  } else if (!isContainer && virtAll === undefined) {
+    out.push(finding("UNREAD", "low",
+      "root filesystem encryption not checked: without systemd-detect-virt, nothing tells a real machine from a virtual one. Verify with lsblk -f.",
+      undefined, "disk-encryption"));
   }
 
   // 2. Mandatory Access Control: AppArmor or SELinux (skipped inside containers, controlled by the host kernel).
@@ -407,6 +411,7 @@ function linux(params: Params, givenEnv: Env, root = "/"): Outcome {
 
   // 6. Open TCP ports on all interfaces.
   if (rawListeners) out.push(...rawListeners.filter(allowed(params)).map(openPort));
+  else out.push(finding("UNREAD", "low", "listening ports unknown (ss and lsof missing or failed): check them with ss -tlnp.", undefined, "listeners"));
 
   return out;
 }

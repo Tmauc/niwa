@@ -227,15 +227,19 @@ const WIN_EVERYONE: Record<string, string> = { "S-1-1-0": "Everyone", "S-1-5-32-
 
 /** Findings of the folders another account can write in; one whose rules cannot be read is unknown, never a pass. */
 export function windowsWritable(status: WinPath): Finding[] {
-  return status.dirs.flatMap(({ path, rules }) => {
-    if (rules === null) return finding("WRITABLE", "low", `access rules of the PATH folder ${path} unreadable: check them with icacls "${path}".`, path);
+  // One finding for them all: when Get-Acl itself fails, forty lines would bury the rest and hide that nothing was checked.
+  const unread = status.dirs.filter((d) => d.rules === null).map((d) => d.path);
+  const unknown = unread.length === 0 ? [] : [finding("UNREAD", "low",
+    `access rules of ${unread.length} of the ${status.dirs.length} PATH folders unreadable, so not checked: ${unread.filter((_, i) => i < 3).join(", ")}${unread.length > 3 ? ` and ${unread.length - 3} more` : ""}. Check them with icacls "<folder>".`, undefined, "path-rules")];
+  return [...unknown, ...status.dirs.flatMap(({ path, rules }) => {
+    if (rules === null) return [];
     // Another account of the machine or domain, its built-in administrators aside.
     const other = listOf<{ sid: string; rights: number }>(rules)!.find(
       ({ sid, rights }) => rights & WIN_WRITE && (WIN_EVERYONE[sid] || (/^S-1-5-21-/.test(sid) && (!status.me || sid !== status.me) && !/-(?:500|512|519)$/.test(sid))));
     return other
       ? finding("WRITABLE", "high", `the PATH folder ${path} is writable by ${WIN_EVERYONE[other.sid] ?? `another account (${other.sid})`}: that account can add or replace a command you run. Remove that right (icacls "${path}") or the folder from PATH.`, path)
       : [];
-  });
+  })];
 }
 
 /** Whether a real file comes with the system: it cannot be removed, and the system's updates maintain it. */

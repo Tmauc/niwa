@@ -59,7 +59,9 @@ export function run(name: string, args: string[], env: Env, { extra = [], timeou
 export function powershell(script: string, env: Env, { sensitive = false, timeout = 55_000 } = {}): unknown {
   const encoded = Buffer.from(`$ErrorActionPreference = 'Stop'\n$ProgressPreference = 'SilentlyContinue'\ntry { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}\n${script}`, "utf16le").toString("base64");
   const extra = [join(envVar(env, "SystemRoot") ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0")];
-  const r = run("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], env, { extra, timeout, maxBuffer: sensitive ? 16 * 1024 * 1024 : undefined });
+  // Called from PowerShell 7, its module path comes along and hides Get-Acl and others. Without it, Windows PowerShell uses its own.
+  const own = Object.fromEntries(Object.entries(env).filter(([k]) => k.toUpperCase() !== "PSMODULEPATH"));
+  const r = run("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], own, { extra, timeout, maxBuffer: sensitive ? 16 * 1024 * 1024 : undefined });
   if (!r) return undefined;
   if (r.code !== 0) {
     const why = sensitive ? "" : clean(r.err || r.out, 200);

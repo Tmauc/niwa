@@ -12,6 +12,7 @@ import { ignoredOfRun, loadFleetSource, mergeFleet, olderRuns } from "./fleet";
 import { HistoryError, diffExitCode, diffRuns, formatDiff, listRuns, loadRun, reportMarkdown, runsDir, saveRun } from "./history";
 import { reportHtml } from "./html";
 import { clean } from "./redact";
+import { detailed, overview } from "./overview";
 import { type CheckResult, CheckController, type Finding, type Status, bySeverity, defaultPoolSize, exitCode, moreFiles, plural, pool, runApply, runCheck, skipped, together } from "./run";
 
 const USAGE = `niwa: checks a machine, its agents' config and its repositories from the outside (kata).
@@ -74,10 +75,7 @@ function paramsFor(kata: Kata, config: Config, repo: string | undefined): Record
   return { ...params, roots, exclude: config.exclude, ...(target ? { repo: target } : {}) };
 }
 
-/** Detailed by default: critical and high; medium and low only with --verbose, else summed up. */
-const detailed = (f: Finding) => f.severity === undefined || f.severity === "critical" || f.severity === "high";
-
-const MARK: Record<Status, string> = { ok: "✓", findings: "✗", skipped: "-", error: "!" };
+const MARK: Record<Status, string> = { ok: "✓", findings: "!", skipped: "-", error: "✗" };
 const count = (findings: Finding[]) => {
   const severities = bySeverity(findings);
   return findings.length > 0 ? ` (${findings.length}${severities ? `: ${severities}` : ""})` : "";
@@ -184,7 +182,11 @@ async function check(kata: Kata[], config: Config, repo: string | undefined, jso
   if (interrupted) return interrupted === "SIGINT" ? 130 : 143;
   const results = done.map((r) => applyIgnores(r, config.ignore));
   if (json) console.log(JSON.stringify(results, null, 2));
-  else for (const k of kata) printKata(k, results.filter((_, i) => tasks[i]![0] === k), verbose);
+  else {
+    const runs = kata.map((k) => ({ kata: k, results: results.filter((_, i) => tasks[i]![0] === k) }));
+    if (runs.length > 1 && !verbose) console.log(overview(runs));
+    else for (const r of runs) printKata(r.kata, r.results, verbose);
+  }
   if (save) {
     const dir = runsDir(config.stateDir);
     try {

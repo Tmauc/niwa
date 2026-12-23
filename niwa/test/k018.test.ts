@@ -303,9 +303,9 @@ describe.skipIf(WINDOWS)("K018 on Linux (fabricated folders and commands)", () =
     expect(summary(out)).toContain("UNREAD time-machine low");
   }, 6_000);
 
-  test("Windows backup probing does not inherit the 55-second PowerShell timeout", () => {
-    const env = { PATH: bin({ powershell: "exec /bin/sleep 3.6" }) };
-    expect(() => check(tempDir(), DEFAULTS, env, "win32")).toThrow(/timed out/);
+  test("a PowerShell slowed down by the other kata is waited for", () => {
+    const env = { PATH: bin({ powershell: "/bin/sleep 3.6; echo '{}'" }) };
+    expect(() => check(tempDir(), DEFAULTS, env, "win32")).not.toThrow();
   }, 6_000);
 
   test("an unrelated file does not establish a successful restic backup", () => {

@@ -131,6 +131,8 @@ describe("K003 machine scope (production contexts)", () => {
     expect(ids(machine({ PATH: bin({ kubectl: "echo eu-prod-1" }) }))).toEqual(["KUBE-PROD kubectl"]);
     expect(ids(machine({ PATH: bin({ kubectl: "echo preprod" }) }))).toEqual([]);
     expect(ids(machine({ PATH: bin({ kubectl: "echo error: current-context is not set >&2; exit 1" }) }))).toEqual([]);
+    // A broken kubeconfig: unknown, never fine.
+    expect(ids(machine({ PATH: bin({ kubectl: "echo error: yaml: line 3 >&2; exit 1" }) }))).toEqual(["UNREAD kubectl"]);
   });
 
   test("GCLOUD-PROD: the active configuration or its project", () => {

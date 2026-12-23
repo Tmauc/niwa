@@ -143,6 +143,8 @@ describe.skipIf(WINDOWS)("K005 on Linux", () => {
       lsblk: `echo '${LSBLK_PLAIN}'`,
     });
     expect(check(DEFAULTS, { PATH: path }, "linux", root)).toEqual([]);
+    // The same machine without the tools that tell a VM and the open ports: unknown, never compliant.
+    expect(rules(check(DEFAULTS, { PATH: bin({ systemctl: systemctl(["ufw", "ssh"]) }) }, "linux", root))).toEqual(["UNREAD disk-encryption", "UNREAD listeners"]);
   });
 
   test("Ubuntu VM trap: ufw.service active but ufw.conf ENABLED=no reports FIREWALL, plus open ports from ss", () => {

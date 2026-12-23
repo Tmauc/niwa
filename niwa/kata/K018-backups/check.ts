@@ -1048,7 +1048,8 @@ export function check(
   if (platform === "linux") snapshot = collectLinux(env, target, root, deadline);
   else if (platform === "darwin") snapshot = collectMac(env, target, root, deadline);
   else if (platform === "win32") {
-    const raw = powershell(WIN_SCRIPT, env, { sensitive: true, timeout: remaining(deadline) });
+    // Not the budget above: when every kata starts its own PowerShell, a real PC takes over 3 s to answer.
+    const raw = powershell(WIN_SCRIPT, env, { sensitive: true, timeout: 20_000 });
     if (raw === undefined) return { skip: NO_POWERSHELL };
     snapshot = parseWinBackups(asObject(raw) as unknown as WinBackupStatus);
   } else {
