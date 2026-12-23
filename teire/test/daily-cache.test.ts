@@ -45,15 +45,15 @@ else process.exit(1);
   expect(calls).toBe(1);
   const saved = JSON.parse(readFileSync(join(dailyDir, "prs.json"), "utf8"));
   expect(typeof saved["demo#1"].at).toBe("string");
-  expect(saved["demo#1"].version).toBe(1);
+  expect(saved["demo#1"].version).toBe(2);
 
   // 2. Entry older than 7 days must be retested.
-  writeFileSync(join(dailyDir, "prs.json"), JSON.stringify({ "demo#1": { head: SHA, verdict: "pass", version: 1, at: "2020-01-01T00:00:00.000Z" } }));
+  writeFileSync(join(dailyDir, "prs.json"), JSON.stringify({ "demo#1": { head: SHA, verdict: "pass", version: 2, at: "2020-01-01T00:00:00.000Z" } }));
   await daily({ github: true, maxPrs: 10, prBudgetMs: 60_000 }, env, checkPr);
   expect(calls).toBe(2);
 
   // 3. Corrupted verdict must be retested.
-  writeFileSync(join(dailyDir, "prs.json"), JSON.stringify({ "demo#1": { head: SHA, verdict: "bogus", version: 1, at: new Date().toISOString() } }));
+  writeFileSync(join(dailyDir, "prs.json"), JSON.stringify({ "demo#1": { head: SHA, verdict: "bogus", version: 2, at: new Date().toISOString() } }));
   await daily({ github: true, maxPrs: 10, prBudgetMs: 60_000 }, env, checkPr);
   expect(calls).toBe(3);
 

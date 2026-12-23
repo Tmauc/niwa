@@ -19,12 +19,14 @@ export interface Messages {
     ido: (code: string, detail: string) => string;
     stopped: string;
     incomplete: string;
+    skipped: (kata: string, reason: string) => string;
     notRechecked: (n: number) => string;
     htmlReport: (detail: string) => string;
     truncated: string;
     niwaList: (detail: string) => string;
     dependabot: (detail: string) => string;
     dependabotLimit: (limit: number) => string;
+    proposalLimit: (limit: number) => string;
     invalidPr: (id: string) => string;
     nonDependabotAuthor: (id: string, author: string) => string;
     unknownAuthor: string;
@@ -106,12 +108,14 @@ export const MESSAGES: Record<Lang, Messages> = {
       ido: (code, detail) => `packages (ido, exit ${code}): ${detail}`,
       stopped: "stopped",
       incomplete: "niwa: incomplete run",
+      skipped: (kata, reason) => `${kata} checked nothing: ${reason}`,
       notRechecked: n => `niwa: ${plural(n, ["finding not rechecked", "findings not rechecked"])}`,
       htmlReport: detail => `HTML report: ${detail}`,
       truncated: "truncated",
       niwaList: detail => `niwa list: ${detail}`,
       dependabot: detail => `Dependabot PRs: ${detail}`,
       dependabotLimit: limit => `Dependabot PRs: more than ${limit}, the rest were not read`,
+      proposalLimit: limit => `teire's own PRs: more than ${limit}, the rest were not read`,
       invalidPr: id => `Dependabot PR: invalid entry ignored (${id})`,
       nonDependabotAuthor: (id, author) => `PR ${id}: non-Dependabot author (${author})`,
       unknownAuthor: "unknown",
@@ -189,12 +193,14 @@ export const MESSAGES: Record<Lang, Messages> = {
       ido: (code, detail) => `paquets (ido, code ${code}) : ${detail}`,
       stopped: "arrêté",
       incomplete: "niwa : passage incomplet",
+      skipped: (kata, reason) => `${kata} n'a rien contrôlé : ${reason}`,
       notRechecked: n => `niwa : ${plural(n, ["constat non revérifié", "constats non revérifiés"])}`,
       htmlReport: detail => `rapport HTML : ${detail}`,
       truncated: "tronqué",
       niwaList: detail => `niwa list : ${detail}`,
       dependabot: detail => `PR Dependabot : ${detail}`,
       dependabotLimit: limit => `PR Dependabot : plus de ${limit}, les suivantes ne sont pas lues`,
+      proposalLimit: limit => `PR de teire : plus de ${limit}, les suivantes ne sont pas lues`,
       invalidPr: id => `PR Dependabot : entrée invalide ignorée (${id})`,
       nonDependabotAuthor: (id, author) => `PR ${id} : auteur non Dependabot (${author})`,
       unknownAuthor: "inconnu",

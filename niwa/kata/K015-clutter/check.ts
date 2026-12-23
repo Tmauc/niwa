@@ -989,7 +989,10 @@ export function check(home: string, params: Params = DEFAULTS, env: Env = proces
     out.push(...checkWorktrees(home, uniqueRepos(repos), env, params, tracker));
   }
 
-  // 5. Old user-owned temp leftovers grouped by prefix.
+  // 5. Old user-owned temp leftovers grouped by prefix. A share of the budget is theirs: big caches took it all on a busy
+  // machine, and the finding came and went from one day to the next.
+  tracker.globalDeadline = Math.max(tracker.globalDeadline, Date.now() + (opts.budgetMs ?? DEFAULT_BUDGET_MS) / 4);
+  tracker.globalRemaining = Math.max(tracker.globalRemaining, Math.floor((opts.maxGlobalEntries ?? DEFAULT_MAX_GLOBAL) / 4));
   out.push(...checkTemp(home, env, params, tracker, root, uid));
 
   // 6. Report unreadable folders honestly.

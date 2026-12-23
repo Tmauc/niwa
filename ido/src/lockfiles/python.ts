@@ -37,7 +37,7 @@ export const uv: Parser = (file) => {
       unchecked.push(uncheckedEntry(normalize(name), "tarball"));
     } else if (source.path !== undefined || source.directory !== undefined) {
       unchecked.push(uncheckedEntry(normalize(name), "file"));
-    }
+    } else problems.push(`source not understood: ${name}`);
   }
   const direct = packages.filter((p) => declared.has(p.name) || declared.has(`${p.name} ${p.version}`));
   return { ecosystem: "PyPI", packages, direct, unchecked, problems };

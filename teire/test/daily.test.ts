@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { advise, daily, summarize, type Daily } from "../src/daily";
+import { advise, daily, skippedWhole, summarize, type Daily } from "../src/daily";
 import { nullDevice, resolveSpawn, type Env } from "../src/process";
 import type { PrReceipt } from "../src/pr";
 import { HAS_NIWA, TEST_NIWA, TEST_OWNER, fakeGithubToken, writeFakeTool, writeTeireConfig } from "./config-fixture";
@@ -162,6 +162,18 @@ test.skipIf(!HAS_NIWA)("over the limit, blocked, or moved during the test: never
   const moved = setup({ prs: [pr(1)] });
   expect((await moved.run(true, "pass", 10, "b".repeat(40))).pullRequests).toEqual([]);
 }, 60_000);
+
+test("a kata that checked nothing is said, unless the machine explains it", () => {
+  const r = (kata: string, scope: string, reason?: string) => ({ kata, scope, status: reason ? "skipped" : "ok", ...(reason ? { reason } : {}) });
+  const gitleaks = "gitleaks missing: install it";
+  // The machine part ran: the repositories are not covered for all that.
+  expect(skippedWhole([r("K003", "machine"), r("K003", "repo", gitleaks), r("K003", "repo", gitleaks)], true)).toEqual([["K003", gitleaks]]);
+  expect(skippedWhole([r("K003", "machine", "no kubectl, no gcloud or aws configuration: no cloud context to check"), r("K003", "repo")], true)).toEqual([]);
+  expect(skippedWhole([r("K003", "repo", gitleaks), r("K003", "repo")], true)).toEqual([]);
+  expect(skippedWhole([r("K005", "machine", "disabled in the config"), r("K002", "machine", "POSIX permissions: not applicable on Windows")], true)).toEqual([]);
+  const facts = "no facts file (/x): run ido";
+  expect([true, false].map((github) => skippedWhole([r("K013", "machine", facts)], github))).toEqual([[["K013", facts]], []]);
+});
 
 test("advice: a failure anywhere wins, and nothing is ready without a proof", () => {
   expect(advise("pass", "red")).toBe("failing"); expect(advise("fail", "green")).toBe("check by hand"); expect(advise("fail", "none")).toBe("failing");

@@ -11,13 +11,23 @@ import { ownerRepo } from "./ship";
 
 const SCRIPTS = ["lint", "typecheck", "test", "build"] as const;
 
+export const INSTALL = /^(?:(?:pnpm|bun|npm) (?:install|ci)|uv (?:sync|venv|pip install))(?:\s+[^&|;\n]*)?$/;
+/** A script made to succeed, or that ran nothing, proves nothing. */
+export const HOLLOW_SCRIPT = /^\s*(?:echo|true|exit 0|:)(?:\s|$)|(?:\|\||;)\s*(?:true|exit 0|:|echo\b.*)\s*$/;
+export const HOLLOW_OUTPUT = /No tasks were executed|No test files found|no tests? (?:found|specified|ran)|collected 0 items|\bRan 0 tests\b|^\s*0 passing\b|^\s*Tests\s+0 passed/im;
+
+/** Whether a command that succeeded says something of the change: not an install, a script made to succeed, nor a run of no test. */
+export const proves = (command: string, scripts: Record<string, string>, output: string): boolean =>
+  !INSTALL.test(command) && !HOLLOW_SCRIPT.test(scripts[command.split(" run ")[1] ?? ""] ?? "") && !HOLLOW_OUTPUT.test(output);
+
 /** Commands the repo itself defines, in order: frozen install first, then the scripts it has. */
 export function planCommands(dir: { has: (file: string) => boolean; scripts: Record<string, string> }): string[] {
   const js = dir.has("pnpm-lock.yaml") ? "pnpm" : dir.has("bun.lock") || dir.has("bun.lockb") ? "bun" : dir.has("package-lock.json") ? "npm" : null;
   if (js) {
     const install = js === "npm" ? "npm ci" : `${js} install --frozen-lockfile`;
-    const run = SCRIPTS.filter(s => dir.scripts[s]).map(s => `${js} run ${s}`);
-    return [install, ...run];
+    const named = SCRIPTS.filter(s => dir.scripts[s]);
+    // Many repositories have a single "check" that runs them all.
+    return [install, ...(named.length || !dir.scripts.check ? named : ["check"]).map(s => `${js} run ${s}`)];
   }
   const pytest = dir.has("tests") || dir.has("pytest.ini");
   if (dir.has("uv.lock")) return ["uv sync --frozen", ...(pytest ? ["uv run pytest -q"] : [])];
@@ -155,7 +165,7 @@ export async function prCheck(p: { origin?: string; repo?: string; pr: number; c
   };
   const parent = mkdtempSync(join(tmpdir(), `teire-pr-${p.pr}-`));
   const dir = join(parent, "repo");
-  let blocked: string | undefined;
+  let blocked: string | undefined, proven = false;
   const ref = `refs/teire/pr-${p.pr}`;
   let repo: string | null, head: string;
   const steps: PrStep[] = [];
@@ -193,6 +203,7 @@ export async function prCheck(p: { origin?: string; repo?: string; pr: number; c
       if (again) r = await run();
       steps.push({ command, exit: r.code, timedOut: r.timedOut, durationMs: r.durationMs, tail: redact((r.stdout + r.stderr).slice(-1500), secrets), ...(again && r.code === 0 ? { retried: true } : {}) });
       if (r.code !== 0) break;
+      proven ||= proves(command, scripts, `${r.stdout}\n${r.stderr}`);
     }
   } finally {
     sandbox?.close();
@@ -202,7 +213,7 @@ export async function prCheck(p: { origin?: string; repo?: string; pr: number; c
     }
     rmSync(parent, { recursive: true, force: true });
   }
-  const verdict = blocked ? "blocked" : steps.length === 0 ? "no-check" : steps.every(s => s.exit === 0) ? "pass" : "fail";
+  const verdict = blocked ? "blocked" : steps.some(s => s.exit !== 0) ? "fail" : proven ? "pass" : "no-check";
   const receipt: PrReceipt = { version: 1, repo: repo!, pr: p.pr, head: head!, checkedAt: new Date().toISOString(), verdict, steps, ...(blocked ? { blocked } : {}) };
   writeFileSync(p.out, JSON.stringify(receipt, null, 2) + "\n", { mode: privateMode(false) });
   return receipt;

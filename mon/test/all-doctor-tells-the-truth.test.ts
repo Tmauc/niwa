@@ -1,8 +1,10 @@
 // mon doctor must fail when the agents' hook does, and say when the guard blocks nothing.
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agentConfigs, installAgents, probeAgentHooks } from "../src/guard/install";
+import { bypasses } from "../src/doctor";
+import { normalizeEvent } from "../src/guard/events";
 import { childEnv, tempDir } from "./helpers";
 
 const root = join(import.meta.dir, "..");
@@ -46,4 +48,38 @@ test("a hook gone from the settings since the install is a problem; never instal
   const clean = tempDir();
   mkdirSync(dirname(join(clean, ".claude/x")), { recursive: true });
   expect(doctor({ HOME: clean, PATH: "/usr/bin:/bin" }).ok).toBe(true);
+});
+
+test("nothing is green that guards nothing: a narrow matcher, unreadable settings, a broken policy, no hook at all", () => {
+  const narrow = installed(), file = narrow.specs[0]!.path;
+  const settings = JSON.parse(readFileSync(file, "utf8")) as { hooks: { PreToolUse: { matcher?: string }[] } };
+  settings.hooks.PreToolUse[0]!.matcher = "Read";
+  writeFileSync(file, JSON.stringify(settings));
+  expect(doctor(narrow.env)).toMatchObject({ ok: false, text: expect.stringContaining("✗ hook claude: in") });
+  writeFileSync(file, "{CORRUPTED");
+  expect(doctor(narrow.env)).toMatchObject({ ok: false, text: expect.stringMatching(/✗ hook claude: .* is not readable/) });
+
+  const broken = installed();
+  mkdirSync(join(broken.HOME, ".config/mon"), { recursive: true });
+  writeFileSync(join(broken.HOME, ".config/mon/policy.json"), "{");
+  expect(doctor(broken.env).ok).toBe(false);
+
+  const none = doctor(childEnv({ HOME: tempDir(), PATH: "/usr/bin:/bin" }));
+  expect(none.text).not.toContain("✓ hook");
+  expect(none.text).toContain("- hook claude: works, but is not registered");
+});
+
+test("a command whose arguments cannot be read is an error, not a call without a command", () => {
+  const event = (args: unknown[]) => normalizeEvent("claude", { hook_event_name: "PreToolUse", tool_name: "mcp__x__exec", cwd: "/tmp", tool_input: { command: "rm", args } });
+  expect(event(["-rf", 123])).toEqual({ error: "invalid command arguments" });
+  expect(event(["-rf", "/x"])).toMatchObject({ command: "'rm' '-rf' '/x'" });
+});
+
+test("doctor --repo sees the direct addresses of Yarn 2 and later, and of pnpm", () => {
+  const found = (file: string, text: string) => bypasses({ [file]: text }, "http://127.0.0.1:4874").map((b) => b.what).join();
+  expect(found("yarn.lock", '  resolution: "foo@https://evil.example/foo.tgz"')).toContain("evil.example");
+  expect(found("yarn.lock", '  resolution: "foo@npm:1.0.0::__archiveUrl=https%3A%2F%2Fevil.example%2Ffoo.tgz"')).toContain("evil.example");
+  expect(found("yarn.lock", '  resolution: "foo@npm:1.0.0::__archiveUrl=https%3A%zz"')).toContain("1 package file");
+  expect(found("yarn.lock", '  resolution: "@acme/foo@npm:1.0.0"')).toBe("");
+  expect(found("pnpm-lock.yaml", '    resolution: {url: "https://evil.example/foo.tgz"}')).toContain("evil.example");
 });

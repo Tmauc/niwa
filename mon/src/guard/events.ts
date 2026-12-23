@@ -90,6 +90,8 @@ export function normalizeEvent(agent: AgentName, raw: unknown): NormalizedEvent 
     const program = args.command ?? args.cmd ?? args.CommandLine;
     // { command: "bash", args: ["-c", …] }: the usual shape of a tool that starts a program.
     const command = shellCommand(typeof program === "string" && Array.isArray(args.args) && args.args.length > 0 ? [program, ...args.args] : program);
+    // Arguments it cannot read make a command it cannot judge: said, never passed as a call without any.
+    if (typeof program === "string" && program !== "" && !command) return { error: "invalid command arguments" };
     const found = pathFields.map((key) => args[key]).filter(text);
     return { ...base, ...(command ? { command } : {}), ...(found.length ? { fileOp: { kind: "write", paths: found } } : {}) };
   }

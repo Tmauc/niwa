@@ -162,6 +162,7 @@ export const pnpm: Parser = async (file) => {
         const rest = splitAt(key.replace(/^\//, "").split("(")[0]!)?.[1] ?? "";
         const kind = specKind(rest) ?? (typeof resolution.tarball === "string" ? specKind(resolution.tarball) : undefined);
         if (kind) unchecked.push(uncheckedEntry(keyName, kind));
+        else problems.push(`package not understood: ${key}`);
         continue;
       }
       const found = entry(id.name, id.version, asString(resolution.tarball), (n) => id.host || isPrivate.isPrivate(n), problems, unchecked);
@@ -336,6 +337,7 @@ async function yarnBerry(file: Lockfile): Promise<Parsed> {
       if (!/^(?:virtual|builtin):/i.test(reference)) {
         const kind = specKind(reference);
         if (kind) unchecked.push(uncheckedEntry(name, kind));
+        else problems.push(`source not understood: ${name}`);
       }
       continue;
     }

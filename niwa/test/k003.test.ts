@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { DEFAULTS, check } from "../kata/K003-local-secrets/check";
@@ -9,6 +9,14 @@ import { diffRuns, type Run } from "../src/history";
 import { interpret, perimeter } from "../src/run";
 import { loadCatalog } from "../src/catalog";
 import { WINDOWS, cli, git, repo, tempDir, tree } from "./helpers";
+
+/**
+ * Made at run time, so that no secret, even false, is in the repository, but the same at each run: gitleaks leaves out what
+ * holds one of its stop words, 17 of 3,000 random keys, and a test failed for nothing now and then.
+ */
+let drawn = 0;
+const randomBytes = (size: number): Buffer =>
+  Buffer.concat(Array.from({ length: Math.ceil(size / 64) }, () => createHash("sha512").update(`niwa k003 ${drawn++}`).digest())).subarray(0, size);
 
 /** A folder of fake commands, as the only PATH. */
 const bin = (scripts: Record<string, string>) => tree(tempDir(), Object.fromEntries(Object.entries(scripts).map(([name, body]) => [name, `#!/bin/sh\n${body}\n`])));

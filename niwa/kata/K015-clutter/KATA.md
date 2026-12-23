@@ -58,7 +58,7 @@
 **Stability & budgets:**
 - Finding IDs never include sizes, percentages or dates, so ignores stay valid and `niwa diff` does not treat a growing cache as a new finding every day.
 - Hard links are counted once per measured scope (`dev:ino` when `nlink > 1`), which avoids over-counting pnpm stores.
-- Measurements stay bounded by time (8 s global, 2 s per target) and entry count (250 000 global, 80 000 per target). When a budget is hit, the size is prefixed with `"at least "` and never presented as exact.
+- Measurements stay bounded by time (8 s global, 2 s per target, and 2 s more for the temporary folder when the rest took it all) and entry count (250 000 global, 80 000 per target). When a budget is hit, the size is prefixed with `"at least "` and never presented as exact.
 - On POSIX, sizes are allocated disk bytes (`st.blocks * 512`, matching `du` and safe for sparse disk images such as `Docker.raw`); on Windows, apparent file size (`st.size`).
 
 **Limits:**

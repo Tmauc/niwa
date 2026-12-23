@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { commitIdentity, loadConfig, loadOptionalConfig, resolveTool } from "./config";
 import { setKey } from "./edit";
 import { branchOf, compareLockfiles, declaredParentsOf, dict, LOCKFILES, parentsOf, parseLockfile, sameProject, versionsOf, type LockfileChange, type LockGraph, type PackageManager } from "./lockfile";
-import { createSandbox, githubAuthEnv, planCommands, type PrStep, type Sandbox } from "./pr";
+import { createSandbox, githubAuthEnv, HOLLOW_OUTPUT, HOLLOW_SCRIPT, INSTALL, planCommands, type PrStep, type Sandbox } from "./pr";
 import { execute, inside, realPath, redact, reducedEnv, safeGitEnv, safeGitOptions, type Env, type Execution } from "./process";
 import { REGISTRY_HOSTS, type ProxyOptions } from "./proxy";
 import { ownerRepo, stateDir } from "./ship";
@@ -83,7 +83,7 @@ export const isSafePackageName = (name: string) =>
   NAME.test(name) && !name.split("/").some(seg => seg === "." || seg === ".." || seg === "");
 const VERSION = /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/;
 /** A check named test: required before and after for a major upgrade. */
-export const isTestCommand = (command: string) => /\btests?\b|pytest/i.test(command);
+export const isTestCommand = (command: string) => /\btests?\b(?![:-](?:lint|types?|typecheck|format)\b)|pytest/i.test(command);
 
 /** Lowest version that fixes every advisory, by the rule of niwa's K013: each one in its own branch, or past its last fix. */
 export function lowestFix(current: string, fixes: string[][]): string | undefined {
@@ -759,10 +759,6 @@ export function failureLines(output: string, tree: string): Set<string> {
 }
 
 interface Check { dir: string; command: string; hollow: boolean }
-const INSTALL = /^(?:pnpm|bun|npm) (?:install|ci)(?:\s+[^&|;\n]*)?$/;
-/** A script made to succeed, or that ran nothing, proves nothing. */
-const HOLLOW_SCRIPT = /^\s*(?:echo|true|exit 0|:)(?:\s|$)|(?:\|\||;)\s*(?:true|exit 0|:|echo\b.*)\s*$/;
-const HOLLOW_OUTPUT = /No tasks were executed|No test files found|no tests? (?:found|specified)/i;
 
 /** The sandbox only reaches the package registries: a build that downloads fonts or data cannot be judged here. */
 const NEEDS_NETWORK = /\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|ECONNREFUSED|ERR_PROXY\w*|fetch failed|Failed to fetch|Could not resolve host|getaddrinfo|Error while requesting resource)\b/i;
