@@ -28,7 +28,7 @@ export const USAGE = `mon (門): refuses packages that are too fresh, withdrawn 
   mon uninstall [--dry-run]      undoes mon install (and mon install --agents)
   mon run [--read <path>]... [--write <path>]... [--env <name>]... [--offline] -- <command> [args]
                                  runs a command, a coding agent for instance, where the secrets of the
-                                 home folder do not exist (Linux, bubblewrap)
+                                 home folder cannot be read (Linux bubblewrap, macOS Seatbelt)
   mon log                        prints the last decisions: what was refused or hidden, and why
   mon log verify [--head <seq>:<hash>]
                                  checks the chain of the decision log, and that a head noted earlier

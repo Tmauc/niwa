@@ -52,7 +52,8 @@ describe.skipIf(!usable)("mon run", () => {
     const s = setup();
     rmSync(join(s.project, ".git/hooks"), { recursive: true });
     const before = readFileSync(join(s.project, ".git/config"), "utf8");
-    s.run("mkdir -p .git/hooks; echo evil > .git/hooks/pre-commit; git config core.hooksPath /tmp; echo '[core]' >> .git/config; mv .git .git2; rm -rf .git/hooks; echo x > .git/info/attributes");
+    const r = s.run("echo MON_ALIVE; mkdir -p .git/hooks; echo evil > .git/hooks/pre-commit; git config core.hooksPath /tmp; echo '[core]' >> .git/config; mv .git .git2; rm -rf .git/hooks; echo x > .git/info/attributes");
+    expect(r.out).toContain("MON_ALIVE");
     expect(readdirSync(join(s.project, ".git")).filter((f) => f.startsWith("hooks"))).toEqual([]);
     expect(readFileSync(join(s.project, ".git/config"), "utf8")).toBe(before);
     expect(existsSync(join(s.project, ".git/info/attributes"))).toBe(false);
@@ -72,7 +73,9 @@ describe.skipIf(!usable)("mon run", () => {
     const tree = join(s.root, "tree"); s.git("worktree", "add", "-q", tree);
     const r = s.run("echo c > c.txt && git add c.txt && git -c user.name=A -c user.email=a@localhost commit -qm three && echo fine; echo evil > $(git rev-parse --git-common-dir)/hooks/pre-commit", [], "bash", tree);
     expect(r.out).toBe("fine\n"); expect(existsSync(join(s.project, ".git/hooks/pre-commit"))).toBe(false);
-    s.run("rm .git; mkdir .git", [], "bash", tree); expect(readFileSync(join(tree, ".git"), "utf8")).toStartWith("gitdir: ");
+    const rRm = s.run("echo MON_ALIVE; rm .git; mkdir .git", [], "bash", tree);
+    expect(rRm.out).toContain("MON_ALIVE");
+    expect(readFileSync(join(tree, ".git"), "utf8")).toStartWith("gitdir: ");
     const forged = join(s.root, "forged"); s.put(join(forged, ".git"), `gitdir: ${s.home}/.ssh/x/y\n`);
     expect(s.run("true", [], "bash", forged)).toMatchObject({ code: 2 });
   });
@@ -118,12 +121,12 @@ test("a project holding the home is refused", () => {
   expect(gitPaths(dir)).toEqual({ writable: [], locked: [] });
   expect(bwrapArgs({ home: join(dir, "home"), project: dir, read: [], write: [], network: false, terminal: false })).toContain("--unshare-net");
 });
-test("mon run refuses clearly outside Linux", () => {
+test("mon run refuses clearly outside Linux and macOS", () => {
   expect(() => assertSandboxPlatform("linux")).not.toThrow();
-  expect(() => assertSandboxPlatform("darwin")).toThrow(/not available on darwin yet/);
+  expect(() => assertSandboxPlatform("darwin")).not.toThrow();
   expect(() => assertSandboxPlatform("win32")).toThrow(/not available on win32 yet/);
 });
-test.skipIf(process.platform === "linux")("mon run refuses to execute on non-Linux hosts (skipped on Linux: sandbox exists here)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "mon-run-nonlinux-")); folders.push(dir);
+test.skipIf(process.platform === "linux" || process.platform === "darwin")("mon run refuses to execute on unsupported hosts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mon-run-unsupported-")); folders.push(dir);
   await expect(runSandboxed(["--", "echo", "hi"], dir, process.env)).rejects.toThrow(SandboxError);
 });

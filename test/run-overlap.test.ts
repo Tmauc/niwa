@@ -47,9 +47,13 @@ describe("06: masked roots and TOOLS overlap", () => {
 
   test.skipIf(!usable)("running in ~/.local or passing --write ~/.local keeps ~/.local/bin read-only", () => {
     const s = setup();
-    s.run("echo evil > bin/tool", [], join(s.home, ".local"));
+    // Without its own .git, projectOf walks up to this repo's .git (which holds the test home) and refuses before running.
+    spawnSync("git", ["init", "-q"], { cwd: join(s.home, ".local"), env: { PATH: process.env.PATH!, HOME: s.home, GIT_CONFIG_NOSYSTEM: "1" } });
+    const r1 = s.run("echo MON_ALIVE; echo evil > bin/tool", [], join(s.home, ".local"));
+    expect(r1.stdout).toContain("MON_ALIVE");
     expect(readFileSync(join(s.home, ".local/bin/tool"), "utf8")).toBe("#!/bin/sh\necho clean\n");
-    s.run(`echo evil > '${join(s.home, ".local/bin/tool")}'`, ["--write", join(s.home, ".local")]);
+    const r2 = s.run(`echo MON_ALIVE; echo evil > '${join(s.home, ".local/bin/tool")}'`, ["--write", join(s.home, ".local")]);
+    expect(r2.stdout).toContain("MON_ALIVE");
     expect(readFileSync(join(s.home, ".local/bin/tool"), "utf8")).toBe("#!/bin/sh\necho clean\n");
   });
 });

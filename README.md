@@ -25,27 +25,59 @@ mon run -- claude              # a coding agent, or any command, in the current 
 mon run --offline -- bun test  # without any network
 ```
 
-The gate and the hook stop what goes through them. `mon run` is different: the command runs in a sandbox (Linux,
-bubblewrap) where the secrets are not forbidden but absent.
+The gate and the hook stop what goes through them. `mon run` is different: the command runs in a sandbox (Linux:
+bubblewrap; macOS: `sandbox-exec` / Seatbelt) where the secrets of your home folder cannot be read.
 
-- **The home folder starts empty.** Only tools and settings without secrets come back, read-only. SSH keys, cloud and
-  registry tokens, other projects, browser profiles, and any file nobody thought of do not exist. Variables with a
-  secret-looking name are dropped (`--env NAME` keeps one, `--read` and `--write` open a path).
-- **No way to root or outside:** no Docker, systemd or D-Bus socket, no other process, no nested user namespace.
-- **The project is writable, commits work, pushes do not:** there is no credential to push with. Git hooks and config
-  are read-only, so nothing can be planted for the next `git` you run yourself.
+- **On Linux, the home folder starts empty.** Only tools and settings without secrets come back, read-only. SSH keys,
+  cloud and registry tokens, other projects, browser profiles, and any file nobody thought of do not exist.
+- **On macOS, Seatbelt denies instead of hiding.** Files outside the allow-list still exist on disk if named, and
+  attempts to read them fail with `Operation not permitted` (`EPERM`). The profile starts with `(version 1)` and
+  `(deny default)`, keeps reads of `HOME` (including `~/Library`, Keychains, `~/.ssh`, other projects and unknown files)
+  and other users' homes closed, and passes every dynamic path through `-D` parameters (never concatenated raw into
+  SBPL). Only literal metadata (`stat`/`lstat`) is opened on ancestor paths of allowed folders. The parents of the project,
+  except the home itself, can also be listed (names, never contents): Bun loses its environment variables without it.
+- Variables with a secret-looking name (or URL credentials in their value) are dropped (`--env NAME` keeps one,
+  `--read` and `--write` open a path).
+- **No way to root or outside:** on Linux, no Docker, systemd or D-Bus socket, no other process, no nested user
+  namespace; on macOS, no arbitrary Unix socket (Docker, SSH agent), no `launchctl` or `open` (`launchd`,
+  `launchservicesd`, `lsopen`), no Keychain (`SecurityServer`, `securityd`, `secd`), no AppleEvents / AppleScript, no
+  pasteboard, and no nested `sandbox-exec`.
+- **The project is writable, commits work, pushes do not:** there is no credential to push with. Git hooks, config,
+  `commondir`, `alternates`, `info`, `modules` and linked worktree internals are read-only, so nothing can be planted
+  for the next `git` you run yourself.
 - `claude`, `codex` and `agy` get their own state folder; the settings and hooks they would obey outside stay as they
   were (a link is put back afterwards, with a message and exit 1).
-- The agent guard works inside, with your policy, read-only. Its decisions are not kept: `~/.local/state/mon` is out of reach, since `mon uninstall` obeys what is written there.
-- Package managers are pointed at the gate when it answers, except cargo, which reads no variable for it. Anything else written in the home is lost at the end.
+- The agent guard works inside, with your policy, read-only. Its decisions are not kept: `~/.local/state/mon` is out of
+  reach, since `mon uninstall` obeys what is written there.
+- Package managers are pointed at the gate when it answers, except cargo, which reads no variable for it. On Linux,
+  anything else written in the home is lost at the end; on macOS, writes outside allowed folders are refused, and each
+  run gets a private empty `TMPDIR` removed at exit.
 
 What it does not do: the network is open unless `--offline` (an agent needs its API), local ports included, so what the
-command can read it can send, starting with the project and the agent's own login. It does not judge the code it leaves in the project:
-scripts, `.mcp.json`, editor tasks, or a new `.git` where there was none run with your rights once you run them. It shares the
-kernel, unlike a virtual machine. On macOS and Windows it refuses to run rather than run unprotected.
-Local ports and abstract Unix sockets of the machine stay reachable without `--offline`; readable system folders (`/etc`, `/opt`, `/var/lib`)
-stay readable; a secret written in `~/.gitconfig` or `~/.config/mise/config.toml` is visible: keep none there. Killing mon itself with SIGKILL skips the restore step.
-Claude Code has a sandbox of its own, for its shell commands; here the whole agent is inside, its file tools and MCP servers too.
+command can read it can send, starting with the project and the agent's own login. It does not judge the code it leaves in
+the project: scripts, `.mcp.json`, editor tasks, or a new `.git` where there was none run with your rights once you run
+them. It shares the kernel, unlike a virtual machine. On Windows it refuses to run rather than run unprotected.
+On Linux, local ports and abstract Unix sockets of the machine stay reachable without `--offline`; readable system
+folders (`/etc`, `/opt`, `/var/lib`) stay readable. On macOS:
+
+- **`sandbox-exec` is deprecated by Apple** (still used by Claude Code, Codex and Bazel) and could change or be removed
+  in a future macOS release.
+- **It denies instead of hiding:** a command cannot read forbidden files, and cannot list unallowed directories, though
+  path metadata on strict ancestors of allowed folders is readable for `stat`/`realpath`.
+- **Nested sandboxes are impossible:** macOS refuses `sandbox_apply` inside an existing Seatbelt sandbox. Running
+  `mon run` inside another sandbox fails before launching the command, and an agent started inside `mon run` (such as
+  Claude Code or Codex) must have its own macOS sandbox disabled.
+- Readable system folders (`/System/Library`, `/System/Applications`, `/System/Cryptexes`, `/usr`, `/bin`, `/sbin`,
+  `/opt`, `/Library/Developer`, `/Library/Frameworks`, `/Applications`, `/private/etc`, etc.) stay readable;
+  `/System/Volumes/Data` and `/Library/Keychains` are not opened.
+- `--offline` also blocks loopback TCP/UDP, DNS (`mDNSResponder`), and all Unix sockets; without `--offline`, IP
+  network (including localhost) and `mDNSResponder` are open, while arbitrary Unix sockets remain denied.
+- `sandbox-exec` has no symbolic `TIOCSTI` rule in SBPL, so terminal keystroke injection is not checked the way Linux
+  checks `dev.tty.legacy_tiocsti`.
+- A secret written in `~/.gitconfig` or `~/.config/mise/config.toml` is visible on both systems: keep none there.
+  Killing mon itself with SIGKILL skips the restore step (and on macOS leaves the empty per-run temp dir behind).
+  Claude Code has a sandbox of its own, for its shell commands; here the whole agent is inside, its file tools and MCP
+  servers too.
 
 ## What it does
 
@@ -130,7 +162,7 @@ Side effects to know:
   sed -E -i 's#http://127.0.0.1:4874/pypi/files/[^/]+/#https://files.pythonhosted.org/#; s#http://127.0.0.1:4874/pypi/simple/?#https://pypi.org/simple#' uv.lock
   ```
 
-- `npm audit`, `search`, `login` and `publish` are not relayed: give them `--registry https://registry.npmjs.org`.
+- `npm audit`, `pnpm audit` and `bun audit` are relayed to npm on `/-/npm/v1/security/advisories/bulk` only (plain or `gzip`/`x-gzip` up to 8 MiB, `application/json`; `deflate`/`br` return `415`, and older `/audits` and `/audits/quick` routes are not relayed). Private names (including those with their own `upstream`) are withheld: an all-private audit fails with `403`, and a mixed audit logs the withheld names and sets `x-mon-audit-withheld` (which `npm`, `pnpm` and `bun` ignore, so `bun` still counts them as checked). Malformed or empty upstream answers return `502`. Yarn 4 was not tested. `search`, `login` and `publish` are not relayed: give them `--registry https://registry.npmjs.org`.
 - Any local program, other users of the machine included, can ask the gate, so also read your private packages through it once an upstream has credentials.
 - The gate asks npm for full documents (the short ones have no dates), up to 80 MB for the largest: count 100 to 500 MB of memory.
 

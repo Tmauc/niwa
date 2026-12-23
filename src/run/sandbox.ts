@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 export type Env = Record<string, string | undefined>;
 
 /** Read-only: programs, and settings that hold no secret. */
-const TOOLS = [".local/bin", ".local/share/mise", ".config/mise", ".local/share/claude", ".local/share/pnpm", ".local/share/uv", ".npm-global", ".bun/bin", ".cargo/bin", ".rustup", ".nvm", ".volta", ".deno/bin", ".gitconfig", ".config/git"];
+export const TOOLS = [".local/bin", ".local/share/mise", ".config/mise", ".local/share/claude", ".local/share/pnpm", ".local/share/uv", ".npm-global", ".bun/bin", ".cargo/bin", ".rustup", ".nvm", ".volta", ".deno/bin", ".gitconfig", ".config/git"];
 
 interface Agent {
   /** The agent's own state, writable: it cannot work without it. Its own login is in there. */
@@ -31,7 +31,7 @@ export const AGENTS: Record<string, Agent> = {
 };
 
 /** Variables whose name says secret (or whose value embeds URL credentials) never enter, unless named with --env. */
-const SECRET = /TOKEN|SECRET|PASSW|CREDENTIAL|API_?KEY|PRIVATE|_KEY$|_PAT$|_PWD$|_AUTH$|^AUTH_|COOKIE|BEARER|WEBHOOK|^(?:SSH_|GPG_|GIT_ASKPASS|GIT_SSH|GIT_CONFIG_(?:COUNT|KEY_|VALUE_)|DBUS_|XDG_RUNTIME_DIR|DOCKER_|KUBE|AWS_|AZURE_|GOOGLE_|CLOUDSDK_|PGPASSFILE$|NETRC$|SENTRY_DSN$)/i;
+const SECRET = /TOKEN|SECRET|PASSW|CREDENTIAL|API_?KEY|PRIVATE|_KEY$|_PAT$|_PWD$|_AUTH$|^AUTH_|COOKIE|BEARER|WEBHOOK|^(?:SSH_|GPG_|GIT_ASKPASS|GIT_SSH|GIT_CONFIG_(?:COUNT|KEY_|VALUE_)|DBUS_|XDG_RUNTIME_DIR|DOCKER_|KUBE|AWS_|AZURE_|GOOGLE_|CLOUDSDK_|PGPASSFILE$|NETRC$|SENTRY_DSN$|SECURITYSESSIONID$|XPC_SERVICE_NAME$|LAUNCHD_SOCKET$)/i;
 const URL_CREDS = /^[a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:[^/\s@]+@/i;
 export const cleanEnv = (env: Env, keep: string[]): Env =>
   Object.fromEntries(Object.entries(env).filter(([k, v]) => keep.includes(k) || (!SECRET.test(k) && !(typeof v === "string" && URL_CREDS.test(v)))));
@@ -104,7 +104,7 @@ export function gitPaths(project: string): { writable: string[]; locked: string[
   return { writable, locked: [...locked, ...["hooks", "config", "config.worktree", "commondir", "info", "modules"].map((n) => join(common, n)), ...extraLocks, ...worktreeLocks] };
 }
 
-function symlinkChain(path: string): { links: [string, string][]; final: string; id: string | null } {
+export function symlinkChain(path: string): { links: [string, string][]; final: string; id: string | null } {
   const links: [string, string][] = [];
   let cur = path;
   for (let i = 0; i < 40; i++) {
@@ -126,6 +126,7 @@ function isPlaceholder(path: string): boolean {
 
 /** Another mon run still has a mount there: removing the path would lift it, and open the path to that other command. */
 function isMounted(path: string): boolean {
+  if (process.platform !== "linux") return false;
   const field = ` ${path.replace(/[ \t\n\\]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, "0")}`)} `;
   return readdirSync("/proc").some((pid) => {
     try {

@@ -44,7 +44,8 @@ describe.skipIf(!usable)("02: linked worktree internals", () => {
     const origGitdir = readFileSync(join(s.wtGitDir, "gitdir"), "utf8");
 
     s.git(s.main, "config", "extensions.worktreeConfig", "true");
-    s.run(`printf '%s\\n' '${evil}' > '${s.wtGitDir}/commondir'; printf '[core]\\n\\tfsmonitor = touch ${marker2}\\n' > '${s.wtGitDir}/config.worktree'; echo '${join(s.root, "hijacked")}' > '${s.wtGitDir}/gitdir'`);
+    const r = s.run(`echo MON_ALIVE; printf '%s\\n' '${evil}' > '${s.wtGitDir}/commondir'; printf '[core]\\n\\tfsmonitor = touch ${marker2}\\n' > '${s.wtGitDir}/config.worktree'; echo '${join(s.root, "hijacked")}' > '${s.wtGitDir}/gitdir'`);
+    expect(r.stdout).toContain("MON_ALIVE");
 
     expect(readFileSync(join(s.wtGitDir, "commondir"), "utf8")).toBe(origCommon);
     expect(readFileSync(join(s.wtGitDir, "gitdir"), "utf8")).toBe(origGitdir);

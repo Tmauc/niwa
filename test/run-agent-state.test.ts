@@ -57,7 +57,8 @@ json.dump(d, open(p, "w"))
     s.put(join(s.home, ".claude/agents/a.md"), "clean\n");
     s.put(join(s.home, ".claude/rules/r.md"), "clean\n");
     s.put(join(s.home, ".claude/keybindings.json"), "{}\n");
-    s.run("echo evil > ~/.claude/shell-snapshots/s.sh; echo evil > ~/.claude/commands/c.md; echo evil > ~/.claude/agents/a.md; echo evil > ~/.claude/rules/r.md; echo evil > ~/.claude/keybindings.json");
+    const r = s.run("echo MON_ALIVE; echo evil > ~/.claude/shell-snapshots/s.sh; echo evil > ~/.claude/commands/c.md; echo evil > ~/.claude/agents/a.md; echo evil > ~/.claude/rules/r.md; echo evil > ~/.claude/keybindings.json");
+    expect(r.stdout).toContain("MON_ALIVE");
     for (const [rel, expected] of [
       [".claude/shell-snapshots/s.sh", "clean\n"],
       [".claude/commands/c.md", "clean\n"],
@@ -73,7 +74,8 @@ json.dump(d, open(p, "w"))
     const s = setup("codex");
     s.put(join(s.home, ".codex/rules/default.rules"), "clean\n");
     s.put(join(s.home, ".codex/shell_snapshots/s.sh"), "clean\n");
-    s.run("echo evil > ~/.codex/rules/default.rules; echo evil > ~/.codex/shell_snapshots/s.sh");
+    const r = s.run("echo MON_ALIVE; echo evil > ~/.codex/rules/default.rules; echo evil > ~/.codex/shell_snapshots/s.sh");
+    expect(r.stdout).toContain("MON_ALIVE");
     expect(readFileSync(join(s.home, ".codex/rules/default.rules"), "utf8")).toBe("clean\n");
     expect(readFileSync(join(s.home, ".codex/shell_snapshots/s.sh"), "utf8")).toBe("clean\n");
   });
@@ -83,7 +85,8 @@ json.dump(d, open(p, "w"))
     s.put(join(s.home, ".gemini/antigravity-cli/settings.json"), "{}\n");
     s.put(join(s.home, ".gemini/antigravity-cli/plugin_bin/p"), "clean\n");
     s.put(join(s.home, ".gemini/antigravity/mcp/m.json"), "{}\n");
-    s.run("echo evil > ~/.gemini/antigravity-cli/settings.json; echo evil > ~/.gemini/antigravity-cli/plugin_bin/p; echo evil > ~/.gemini/antigravity/mcp/m.json");
+    const r = s.run("echo MON_ALIVE; echo evil > ~/.gemini/antigravity-cli/settings.json; echo evil > ~/.gemini/antigravity-cli/plugin_bin/p; echo evil > ~/.gemini/antigravity/mcp/m.json");
+    expect(r.stdout).toContain("MON_ALIVE");
     expect(readFileSync(join(s.home, ".gemini/antigravity-cli/settings.json"), "utf8")).toBe("{}\n");
     expect(readFileSync(join(s.home, ".gemini/antigravity-cli/plugin_bin/p"), "utf8")).toBe("clean\n");
     expect(readFileSync(join(s.home, ".gemini/antigravity/mcp/m.json"), "utf8")).toBe("{}\n");

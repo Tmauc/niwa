@@ -37,7 +37,8 @@ describe.skipIf(!usable)("01: .git/commondir", () => {
     s.put(join(evil, "config"), `[core]\n\tfsmonitor = touch ${marker}\n`);
     mkdirSync(join(evil, "objects"), { recursive: true });
     mkdirSync(join(evil, "refs"), { recursive: true });
-    const r = s.run(`printf '%s\\n' '${evil}' > .git/commondir`);
+    const r = s.run(`echo MON_ALIVE; printf '%s\\n' '${evil}' > .git/commondir`);
+    expect(r.stdout).toContain("MON_ALIVE");
     expect(existsSync(join(s.project, ".git/commondir"))).toBe(false);
     spawnSync("git", ["status"], { cwd: s.project, env: s.env });
     expect(existsSync(marker)).toBe(false);

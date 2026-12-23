@@ -3,13 +3,17 @@ import { readFileSync } from "node:fs";
 import type { Decision, Entry } from "../log";
 import { type EcosystemName, type Policy, normalizeName, privateRule } from "../policy";
 import { NotFound, type Upstream, UpstreamError, type Upstreams, fetchFrom, readText } from "./net";
+import { NPM_NAME } from "./npm";
 import type { Malware } from "./osv";
-import type { Item, Registry } from "./registry";
+import { type Item, type Registry, isObject } from "./registry";
 import { type Verdict, judge } from "./verdict";
 
 /** How long a judged document is served again without asking the registry. */
 const TTL = 5 * 60 * 1000;
+/** Path npm, pnpm and bun ask for known vulnerabilities. */
+export const AUDIT = "-/npm/v1/security/advisories/bulk";
 const MAX_CACHED_CHARS = 128 * 1024 * 1024;
+const MAX_AUDIT_ANSWER = 32 * 1024 * 1024;
 
 export class Refusal extends Error {
   constructor(
@@ -172,6 +176,31 @@ export function openGate({ policy: readPolicy, policyFile, osv, log, upstreams, 
   }
 
   return {
+    /**
+     * npm's answer to `npm audit` for these names and versions. Private names are taken out, never told to the public registry.
+     * Undefined when the question is not a list of names and versions.
+     */
+    async audit(question: unknown): Promise<{ answer: string; checked: number; withheld: string[] } | undefined> {
+      if (typeof question !== "object" || question === null || Array.isArray(question)) return undefined;
+      const entries = Object.entries(question);
+      if (!entries.every(([name, versions]) => name.length <= 214 && NPM_NAME.test(name) && Array.isArray(versions) && versions.every((v) => typeof v === "string" && /^[\w.+-]{1,256}$/.test(v)))) return undefined;
+      const { policy } = readPolicy();
+      const [secret, open] = [true, false].map((hide) => entries.filter(([name]) => !!privateRule(policy, "npm", name) === hide)) as [typeof entries, typeof entries];
+      const withheld = secret.map(([name]) => name);
+      if (open.length === 0) return { answer: "{}", checked: 0, withheld };
+      const response = await fetchFrom(upstreams.npm, `${upstreams.npm.base}/${AUDIT}`, { method: "POST", body: JSON.stringify(Object.fromEntries(open)), accept: "application/json" });
+      const answer = await readText(response, MAX_AUDIT_ANSWER);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(answer);
+      } catch {
+        throw new UpstreamError("npm audit answer is not valid JSON");
+      }
+      if (!isObject(parsed) || !Object.entries(parsed).every(([, list]) => Array.isArray(list) && list.every(isObject))) {
+        throw new UpstreamError("npm audit answer has an unexpected shape");
+      }
+      return { answer, checked: open.length, withheld };
+    },
     /** The filtered document of a package, in one of the registry's types. */
     async document(registry: Registry, name: string, gate: string, type: string): Promise<string> {
       const resolved = await resolve(registry, name, gate, type);

@@ -32,7 +32,8 @@ const usable = process.platform === "linux" && Bun.which("bwrap") !== null;
 describe.skipIf(!usable)("03: missing locked paths and alternates", () => {
   test("objects/info/alternates and http-alternates cannot be created", () => {
     const s = setup();
-    s.run("echo /etc > .git/objects/info/alternates; echo https://example.invalid > .git/objects/info/http-alternates");
+    const r = s.run("echo MON_ALIVE; echo /etc > .git/objects/info/alternates; echo https://example.invalid > .git/objects/info/http-alternates");
+    expect(r.stdout).toContain("MON_ALIVE");
     expect(existsSync(join(s.project, ".git/objects/info/alternates"))).toBe(false);
     expect(existsSync(join(s.project, ".git/objects/info/http-alternates"))).toBe(false);
   });
@@ -40,10 +41,14 @@ describe.skipIf(!usable)("03: missing locked paths and alternates", () => {
   test("missing config.worktree, info, and modules are held read-only even if mon is killed with SIGKILL", async () => {
     const s = setup();
     rmSync(join(s.project, ".git/info"), { recursive: true });
+    const started = join(s.project, "mon-alive");
     const proc = spawn("bash", [MON, "run", "--offline", "--", "bash", "-c",
-      "printf '[core]\\n\\tfsmonitor = evil\\n' > .git/config.worktree 2>/dev/null; mkdir -p .git/info && echo '* diff=evil' > .git/info/attributes 2>/dev/null; mkdir -p .git/modules/sub && echo evil > .git/modules/sub/config 2>/dev/null; sleep 5",
+      `touch '${started}'; printf '[core]\\n\\tfsmonitor = evil\\n' > .git/config.worktree 2>/dev/null; mkdir -p .git/info && echo '* diff=evil' > .git/info/attributes 2>/dev/null; mkdir -p .git/modules/sub && echo evil > .git/modules/sub/config 2>/dev/null; sleep 5`,
     ], { cwd: s.project, env: s.env, stdio: "ignore" });
-    await Bun.sleep(300);
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(started) && Date.now() < deadline) await Bun.sleep(10);
+    expect(existsSync(started)).toBe(true);
+    await Bun.sleep(150);
     proc.kill("SIGKILL");
     await new Promise((r) => proc.on("close", r));
     const wtCfg = join(s.project, ".git/config.worktree");
