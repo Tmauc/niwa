@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, chmodSync, linkSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULTS, type Params, cacheSpecs, check, checkDisks, parseDockerDf, parseHumanBytes, parseWorktrees, tempPrefix, validateParams, worktreeCommand } from "../kata/K015-clutter/check";
+import type { Finding } from "../src/run";
+import { DEFAULTS, type Options, type Params, cacheSpecs, check, checkDisks, parseDockerDf, parseHumanBytes, parseWorktrees, tempPrefix, validateParams, worktreeCommand } from "../kata/K015-clutter/check";
 import { GiB, MiB, formatBytes, measurePath, parseDf, parseWinDrives } from "../kata/K015-clutter/measure";
 import { findKata, loadCatalog } from "../src/catalog";
 import { ConfigError, parseConfig } from "../src/config";
@@ -547,6 +548,24 @@ describe("K015 temp leftovers & unread", () => {
     // Different UID -> all skipped
     const otherUid = check(home, baseParams(), emptyEnv(home), { platform: "linux", root: tempDir(), disks: [], now: NOW, uid: 999999 });
     expect(otherUid.filter((f) => f.rule === "TEMP-LEFTOVERS")).toEqual([]);
+  });
+
+  test("many entries are reported whatever their names, even recent, empty, or out of the time budget", () => {
+    const home = tempDir(), tmp = join(home, "tmp");
+    for (let i = 10; i < 30; i++) mkdirSync(join(tmp, `suite-test-Ab${i}xY`), { recursive: true });
+    for (let i = 0; i < 10; i++) mkdirSync(join(tmp, `tmpq${"ghijklmnop"[i]}rstuv`)); // Python's tempfile
+    const run = (tempMany: number, extra: Partial<Options> = {}) =>
+      check(home, baseParams({ tempMany }), emptyEnv(home), { platform: "linux", root: tempDir(), disks: [], budgetMs: 0, ...extra });
+    const many = (found: Finding[]) => found.filter((f) => f.rule === "TEMP-MANY");
+    const [f] = many(run(30));
+    expect([f?.id, f?.severity]).toEqual(["many", "medium"]);
+    expect(f?.message).toStartWith("30 items of yours in ");
+    expect(f?.message).toContain('mostly "suite-test" (20)');
+    expect(many(run(31))).toEqual([]);
+    expect(many(run(0))).toEqual([]);
+    if (!WINDOWS) expect(many(run(30, { uid: 999999 }))).toEqual([]);
+    // Old leftovers not looked at for lack of time are said, never taken for none.
+    expect(run(0).find((x) => x.rule === "UNREAD")?.message).toContain("time limit reached");
   });
 
   test("unreadable cache folder yields a single UNREAD finding", () => {

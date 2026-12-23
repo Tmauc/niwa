@@ -15,6 +15,7 @@
 | `minTempMb` | `50` | minimum size (MB) for a prefix group of old temp leftovers to be reported |
 | `staleDays` | `30` | days without modification after which repo artifact folders and clean merged/inactive worktrees are reported |
 | `tempDays` | `7` | days without modification after which user-owned temp entries are counted as leftovers |
+| `tempMany` | `5000` | number of your entries in the temporary folder, whatever their age and name, from which they are reported (`0`: never) |
 
 **Rules:**
 
@@ -25,6 +26,7 @@
 | `REPO-ARTIFACTS` | low | `node_modules`, `.venv`, `target`, `.next` and `dist` untouched for over `staleDays`, grouped per repository, when total size is at or above `minRepoMb` (`id` = repository identity or relative path) |
 | `WORKTREE` | low | missing/prunable git worktrees, or clean worktrees whose branch is merged or untouched for over `staleDays`, grouped per repository (`id` = repository identity or relative path). **Never reports a worktree that holds uncommitted/untracked changes or unpushed/unique commits, nor locked or bare worktrees** |
 | `TEMP-LEFTOVERS` | low | user-owned entries in the temporary folder older than `tempDays`, grouped by prefix, when total size is at or above `minTempMb` (`id` = prefix) |
+| `TEMP-MANY` | medium | at least `tempMany` of your entries in the temporary folder, even recent: a program, often a test suite, never removes what it makes, and can fill the disk in a day (`id` = `many`). Counted, not measured |
 | `UNREAD` | low | folders or git checks that existed but could not be read (`id` = `unreadable`) |
 
 **Official cleaning commands and references:**

@@ -11,7 +11,8 @@
     "minRepoMb": 100,
     "minTempMb": 50,
     "staleDays": 30,
-    "tempDays": 7
+    "tempDays": 7,
+    "tempMany": 5000
   },
   "paramsDoc": {
     "diskMediumPct": "disk usage percentage above which a medium finding is reported (home or system disk)",
@@ -20,6 +21,7 @@
     "minRepoMb": "minimum total size (MB) of stale dependency/build folders in a repository to be reported",
     "minTempMb": "minimum size (MB) for a prefix group of old temp leftovers to be reported",
     "staleDays": "days without modification after which repository artifact folders and clean merged/inactive worktrees are reported",
-    "tempDays": "days without modification after which user-owned temp entries are counted as leftovers"
+    "tempDays": "days without modification after which user-owned temp entries are counted as leftovers",
+    "tempMany": "number of your entries in the temporary folder, whatever their age and name, from which a finding is reported (0: never)"
   }
 }

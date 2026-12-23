@@ -3,6 +3,7 @@
 // daemon, never needs root, and never suggests `rm -rf` on something a tool cleans itself.
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, posix, win32 } from "node:path";
+import type { Dirent } from "node:fs";
 import { kataParams } from "../../src/catalog";
 import { findRepos, uniqueRepos } from "../../src/discover";
 import { repoIdentity } from "../../src/identity";
@@ -29,6 +30,7 @@ export interface Params {
   minTempMb: number;
   staleDays: number;
   tempDays: number;
+  tempMany: number;
   roots?: string[];
   exclude?: string[];
 }
@@ -95,6 +97,7 @@ export function validateParams(params: Params): void {
     minTempMb: params.minTempMb,
     staleDays: params.staleDays,
     tempDays: params.tempDays,
+    tempMany: params.tempMany,
   })) {
     if (!Number.isInteger(v) || v < 0) throw new Error(`${k}: non-negative integer expected`);
   }
@@ -848,11 +851,37 @@ function tempDirs(home: string, env: Env, platform: NodeJS.Platform, root: strin
   return uniquePaths([envVar(env, "TMPDIR", platform), root ? join(root, "tmp") : "/tmp"]);
 }
 
+/**
+ * Entries of the user in a temporary folder, in number: a program that never removes them. Whatever their names, since a
+ * random suffix cannot always be told from a word. Counted, not measured, with a time limit of its own.
+ */
+function crowd(dir: string, entries: Dirent[], params: Params, platform: string, uid: number | undefined): Finding[] {
+  if (params.tempMany === 0 || entries.length < params.tempMany) return [];
+  const deadline = Date.now() + 2_000;
+  const groups = new Map<string, number>();
+  let own = 0, cut = false;
+  for (const e of entries) {
+    if (own % 256 === 0 && Date.now() >= deadline) {
+      cut = true;
+      break;
+    }
+    if (!e.isFile() && !e.isDirectory()) continue;
+    if (platform !== "win32" && uid !== undefined && lstat(join(dir, e.name))?.uid !== uid) continue;
+    own++;
+    const prefix = tempPrefix(e.name);
+    groups.set(prefix, (groups.get(prefix) ?? 0) + 1);
+  }
+  if (own < params.tempMany) return [];
+  const most = head([...groups].sort((a, b) => b[1] - a[1]), 3).map(([prefix, n]) => `"${prefix}" (${n})`).join(", ");
+  return [finding("TEMP-MANY", "medium", `${cut ? "at least " : ""}${own} items of yours in ${dir}, mostly ${most}: a program, often a test suite, leaves them there and can fill the disk. Fix or update it, then remove them when it is not running.`, dir, "many")];
+}
+
 /** 5. Old user-owned temp leftovers grouped by prefix. */
 function checkTemp(home: string, env: Env, params: Params, tracker: Tracker, root: string, uid: number | undefined): Finding[] {
   const cutoff = tracker.now - params.tempDays * DAY;
   const threshold = params.minTempMb * MiB;
   const groups = new Map<string, { count: number; bytes: number; truncated: boolean; oldestMs: number; dir: string }>();
+  const out: Finding[] = [];
 
   for (const dir of tempDirs(home, env, tracker.platform as NodeJS.Platform, root)) {
     const entries = list(dir);
@@ -861,10 +890,14 @@ function checkTemp(home: string, env: Env, params: Params, tracker: Tracker, roo
       if (st) tracker.unread.push(dir);
       continue;
     }
+    out.push(...crowd(dir, entries, params, tracker.platform, uid));
     const dirStat = lstat(dir);
     const dirDev = dirStat?.dev;
     for (const e of entries) {
-      if (tracker.globalRemaining <= 0 || Date.now() >= tracker.globalDeadline) break;
+      if (tracker.globalRemaining <= 0 || Date.now() >= tracker.globalDeadline) {
+        tracker.unread.push(`${dir} (old leftovers: time limit reached)`);
+        break;
+      }
       const full = join(dir, e.name);
       const st = lstat(full);
       if (!st || st.isSymbolicLink()) continue;
@@ -886,7 +919,6 @@ function checkTemp(home: string, env: Env, params: Params, tracker: Tracker, roo
     }
   }
 
-  const out: Finding[] = [];
   for (const [prefix, g] of [...groups.entries()].sort((a, b) => b[1].bytes - a[1].bytes)) {
     if (g.bytes < threshold && !g.truncated) continue;
     const oldestDays = Math.floor((tracker.now - g.oldestMs) / DAY);
