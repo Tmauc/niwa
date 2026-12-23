@@ -4,7 +4,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { envValue, findOnPath, loadConfig, resolveTool, type Lang } from "./config";
+import { envValue, loadConfig, resolveTool, type Lang } from "./config";
 import { prCheck, type PrReceipt } from "./pr";
 import { execute, privateMode, redact, reducedEnv, replaceFileSync, type Env } from "./process";
 import { PROPOSAL_TITLE } from "./propose";
@@ -91,7 +91,7 @@ function lock(dir: string): () => void {
 export async function daily(o: Options, env: Env, checkPr: typeof prCheck = prCheck): Promise<Daily> {
   const { config } = loadConfig(env);
   const owner = config.owner, lang = config.lang, m = MESSAGES[lang];
-  const niwa = resolveTool("niwa", config.niwa, env);
+  const niwa = resolveTool("niwa", config.niwa, env), ido = resolveTool("ido", config.ido, env);
   const dir = join(stateDir(env), "daily"), lots = join(dir, "lots"), receipts = join(dir, "receipts");
   for (const d of [dir, lots, receipts]) mkdirSync(d, { recursive: true, mode: 0o700 });
   const unlock = lock(dir);
@@ -114,12 +114,9 @@ export async function daily(o: Options, env: Env, checkPr: typeof prCheck = prCh
     const local: Env = { ...reducedEnv(env), ...Object.fromEntries(Object.entries(env).filter(([k]) => extraRe.test(k))) };
     const online: Env = ghToken ? { ...local, GH_TOKEN: ghToken } : local;
 
-    // Every machine has editors; only one follows GitHub. Without ido, niwa itself says what it could not check.
-    const ido = o.github || config.ido || findOnPath("ido", env) ? resolveTool("ido", config.ido, env) : null;
-    if (ido) {
-      const r = await execute([ido, "collect", ...(o.github ? ["--github", owner, "--settings"] : []), "--editors"], dir, o.github ? online : local, 900_000);
-      if (r.code !== 0) missing.push(m.missing.ido(r.code === null ? m.missing.noCode : String(r.code), say(r.stderr || r.stdout) || m.missing.stopped));
-    }
+    // Every machine has editors; only one follows GitHub.
+    const facts = await execute([ido, "collect", ...(o.github ? ["--github", owner, "--settings"] : []), "--editors"], dir, o.github ? online : local, 900_000);
+    if (facts.code !== 0) missing.push(m.missing.ido(facts.code === null ? m.missing.noCode : String(facts.code), say(facts.stderr || facts.stdout) || m.missing.stopped));
 
     const check = await execute([niwa, "check", "--save", "--json"], dir, local, 900_000, 64_000_000);
     if (![0, 1, 3].includes(check.code ?? -1) || check.timedOut || check.truncated) throw new Error(`niwa check failed (exit ${check.code}): ${say(check.stderr)}`);

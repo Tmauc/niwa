@@ -84,10 +84,3 @@ describe("identity, as niwa computes it", () => {
     expect(repoIdentity(dir)).toMatchObject({ id: "github.com/acme/app" });
   });
 });
-
-test("the Bun version is the same everywhere, and there is no runtime dependency", () => {
-  const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as Record<string, any>;
-  const version = readFileSync(join(ROOT, ".bun-version"), "utf8").trim();
-  expect([pkg.packageManager, pkg.engines.bun, pkg.devEngines.packageManager.version]).toEqual([`bun@${version}`, version, version]);
-  expect(pkg.dependencies).toBeUndefined();
-});

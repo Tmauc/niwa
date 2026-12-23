@@ -109,7 +109,7 @@ describe("config validation", () => {
     if (process.platform !== "win32") chmodSync(fake, 0o755);
     expect(resolveTool("niwa", "/explicit/niwa", { PATH: bin })).toBe("/explicit/niwa");
     expect(resolveTool("niwa", undefined, { PATH: bin })).toBe(fake);
-    expect(() => resolveTool("ido", undefined, { PATH: bin })).toThrow("ido not found");
+    expect(resolveTool("ido", undefined, { PATH: bin })).toMatch(/[\\/]ido[\\/]ido(?:\.cmd)?$/); // the one next to teire
   });
 });
 

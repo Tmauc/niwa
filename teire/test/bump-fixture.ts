@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { findOnPath } from "../src/config";
 import { bump, type BumpOptions } from "../src/bump";
 import { execute, findBwrap } from "../src/process";
-import { TEST_OWNER, writeTeireConfig } from "./config-fixture";
+import { TEST_NIWA, TEST_OWNER, writeTeireConfig } from "./config-fixture";
 
-export const REAL_NIWA = process.env.TEIRE_TEST_NIWA || findOnPath("niwa") || "";
+export const REAL_NIWA = TEST_NIWA;
 export const CAN_RUN = Boolean(REAL_NIWA && existsSync(REAL_NIWA)) && process.platform === "linux" && findBwrap(process.env) !== null;
 const NOW = Date.parse("2026-12-23T00:00:00.000Z");
 const OLD = "2026-10-01T00:00:00.000Z";

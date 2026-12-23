@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { envValue, findOnPath, resolveLauncher } from "../src/config";
 import { findBwrap, resolveSpawn, type Env } from "../src/process";
 
-const rawNiwa = envValue(process.env, "TEIRE_TEST_NIWA") || findOnPath("niwa") || "";
+const rawNiwa = envValue(process.env, "TEIRE_TEST_NIWA") || join(import.meta.dir, "..", "..", "niwa", "niwa");
 export const TEST_NIWA = rawNiwa ? resolveLauncher(rawNiwa) : "";
 export const HAS_NIWA = Boolean(TEST_NIWA && existsSync(TEST_NIWA));
 export const HAS_SANDBOX = (process.platform === "linux" && findBwrap(process.env) !== null) || process.platform === "darwin";

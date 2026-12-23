@@ -1,7 +1,7 @@
 // Caller config: strictly validated, read only. teire never creates or edits it, and never reads it from a repository, lot, receipt or worker.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { posix, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { envValue, findOnPath, launcherCandidates, resolveLauncher, type Env } from "./process";
 
 export { envValue, findOnPath, launcherCandidates, resolveLauncher };
@@ -171,7 +171,7 @@ export function loadOptionalConfig(env: Env = process.env): { config: Config | n
   return { config: readConfigFile(path, env), file: path };
 }
 
-/** Resolves a companion launcher (`niwa` or `ido`) from the caller config or PATH. */
+/** The launcher of niwa or ido: the one of the config, else the one on PATH, else the one of this repository. */
 export function resolveTool(
   name: "niwa" | "ido",
   configured: string | undefined,
@@ -181,6 +181,5 @@ export function resolveTool(
 ): string {
   if (configured) return resolveLauncher(configured, platform, exists);
   const found = findOnPath(name, env, platform, exists);
-  if (found) return found;
-  throw new ConfigError(`${name} not found: set "${name}" in the teire config or add it to PATH`);
+  return found ?? resolveLauncher(join(import.meta.dir, "..", "..", name, name), platform, exists);
 }
