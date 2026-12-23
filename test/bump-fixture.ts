@@ -35,6 +35,8 @@ export interface Release {
   flaws?: { severity: "critical" | "high" | "medium" | "low"; fixed: string[]; malware?: boolean }[];
   /** Newer major, as ido reports it. */
   newer?: string;
+  /** Deprecation notice, as the npm registry reports it. */
+  deprecated?: string;
 }
 export type Specs = Record<string, Record<string, Release>>;
 
@@ -65,6 +67,7 @@ function startRegistry(specs: Specs) {
       name, "dist-tags": { latest: list.at(-1)![0] }, time: Object.fromEntries(list.map(([v, r]) => [v, r.publishedAt ?? OLD])),
       versions: Object.fromEntries(list.map(([v, r]) => [v, {
         name, version: v, dependencies: r.deps ?? {}, ...(r.peers ? { peerDependencies: r.peers } : {}),
+        ...(r.deprecated ? { deprecated: r.deprecated } : {}),
         dist: { tarball: tarball(name, v), integrity: tarballs.get(`${name}@${v}`)!.integrity },
       }])),
     });

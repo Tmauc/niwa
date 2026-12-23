@@ -92,6 +92,16 @@ export function lowestFix(current: string, fixes: string[][]): string | undefine
     .find(v => lists.every(list => list.includes(v) || list.every(f => order(f, v) <= 0)));
 }
 
+/** True when `version` fixes every advisory list, by the same rule as `lowestFix`. */
+function fixesAll(version: string, fixes: string[][]): boolean {
+  const { order } = Bun.semver;
+  if (!VERSION.test(version) || !fixes.length) return false;
+  return fixes.every(list => {
+    const valid = list.filter(v => VERSION.test(v));
+    return valid.length > 0 && (valid.includes(version) || valid.every(f => order(f, version) <= 0));
+  });
+}
+
 /** Content of a file of the repository, null when absent. A link could show or overwrite a file of this machine. */
 function readOwn(tree: string, file: string): string | null {
   const path = join(tree, file), stat = lstatSync(path, { throwIfNoEntry: false });
@@ -181,8 +191,17 @@ async function scan(tree: string, root: string, baseEnv: Env, minAgeDays: number
 const flawsOf = ({ facts, repo }: Scan) => new Set(repo.lockfiles.flatMap(l => l.packages.flatMap(id =>
   facts.packages[id]!.advisories.map(a => `${l.path}|${id.slice(0, id.lastIndexOf("|"))}|${a.id}`))));
 
-interface Item { finding: Finding; severity: Severity; lockfile: string; name: string; current: string; target: string; companionOf?: string }
-interface Packument { time: Record<string, string>; versions: Record<string, { peerDependencies?: Record<string, string> }> }
+interface ParentFixInfo { package: string; current: string; target: string; dropped: boolean }
+interface Item { finding: Finding; severity: Severity; lockfile: string; name: string; current: string; target: string; companionOf?: string; parentFix?: ParentFixInfo }
+interface Packument {
+  time: Record<string, string>;
+  versions: Record<string, {
+    dependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
+    deprecated?: string;
+  }>;
+}
 type GetPackument = (name: string) => Promise<Packument | null>;
 
 const isDeclared = (declaredMap: Map<string, string[]>, name: string, version: string) =>
@@ -319,6 +338,144 @@ async function planPeers(
   return { companions };
 }
 
+/**
+ * Looks one level up for newer same-branch versions of every parent of a vulnerable transitive package
+ * that stay inside all dependents' accepted ranges, respect release age, are not deprecated or known
+ * vulnerable, and either drop the package or require a fixed version of it.
+ */
+async function planParentFixes(
+  finding: Finding,
+  name: string,
+  current: string,
+  target: string,
+  lockfile: string,
+  base: Scan,
+  graph: LockGraph,
+  declaredMap: Map<string, string[]>,
+  getPackument: GetPackument,
+  minAgeDays: number,
+  now: number,
+): Promise<{ items: Item[] } | { detail: string }> {
+  const baseMsg = `the lowest fix, ${target}, may break what uses ${current}`;
+  const block = (parentName: string, parentVersion: string, accepts: string, why: string) => ({
+    detail: `${baseMsg}; parent ${parentName}@${parentVersion} blocks (${accepts ? `${accepts}; ` : ""}${why}; one level only, no grandparent search)`,
+  });
+  const parents = parentsOf(graph, name, current);
+  if (!parents.length) {
+    return { detail: `${baseMsg}; no parent found in the lockfile (one level only, no grandparent search)` };
+  }
+  const fixLists = base.facts.packages[finding.id!]!.advisories.map(a => a.fixed);
+  const pkgDoc = await getPackument(name);
+  const checkDepRange = (depRange: string): { ok: true } | { ok: false; why: string } => {
+    if (Bun.semver.satisfies(current, depRange)) return { ok: false, why: `still accepts ${name} ${current}` };
+    if (!pkgDoc) return { ok: false, why: `cannot read metadata for ${name}` };
+    const allowPre = current.includes("-") || target.includes("-") || depRange.includes("-");
+    const matching = Object.keys(pkgDoc.versions).filter(v =>
+      VERSION.test(v) && (allowPre || !v.includes("-")) && Bun.semver.order(v, current) > 0
+      && Bun.semver.satisfies(v, depRange) && fixesAll(v, fixLists),
+    ).sort(Bun.semver.order);
+    let freshUntil = "", hasDeprecated = false;
+    for (const v of matching) {
+      const meta = dict(pkgDoc.versions[v]);
+      if (meta.deprecated) { hasDeprecated = true; continue; }
+      const at = Date.parse(String(dict(pkgDoc.time)[v]));
+      if (!Number.isFinite(at)) continue;
+      if (now - at < minAgeDays * DAY_MS) {
+        if (!freshUntil) freshUntil = `available from ${new Date(at + minAgeDays * DAY_MS).toISOString().slice(0, 10)}`;
+        continue;
+      }
+      return { ok: true };
+    }
+    if (freshUntil) return { ok: false, why: `fixed ${name} matching ${depRange} is too fresh (${freshUntil})` };
+    if (hasDeprecated) return { ok: false, why: `fixed ${name} matching ${depRange} is deprecated` };
+    return { ok: false, why: `no fixed version of ${name} satisfies ${depRange}` };
+  };
+
+  const items: Item[] = [];
+  for (const parent of parents) {
+    if (!isSafePackageName(parent.name) || !VERSION.test(parent.version)) {
+      return block(parent.name, parent.version, "", "unusual parent name or version");
+    }
+    const accepted: { who: string; range: string }[] = [];
+    for (const range of declaredMap.get(parent.name) ?? []) {
+      if (Bun.semver.satisfies(parent.version, range)) accepted.push({ who: "package.json", range });
+    }
+    for (const gp of parentsOf(graph, parent.name, parent.version)) {
+      const gpDoc = await getPackument(gp.name);
+      const gpMeta = dict(gpDoc?.versions[gp.version]);
+      const isDep = gp.deps.some(d => d.name === parent.name && d.version === parent.version);
+      const gpRange = isDep
+        ? (dict(gpMeta.dependencies)[parent.name] ?? dict(gpMeta.optionalDependencies)[parent.name])
+        : (dict(gpMeta.dependencies)[parent.name] ?? dict(gpMeta.optionalDependencies)[parent.name] ?? dict(gpMeta.peerDependencies)[parent.name]);
+      if (typeof gpRange !== "string") {
+        return block(parent.name, parent.version, "", `cannot verify what ${gp.name}@${gp.version} accepts`);
+      }
+      accepted.push({ who: `${gp.name}@${gp.version}`, range: gpRange });
+    }
+    if (!accepted.length) return block(parent.name, parent.version, "", "cannot verify what accepts it");
+
+    const installedParent = versionsOf(graph, parent.name);
+    const peerConstraints = [...graph.packages.values()].flatMap(p => {
+      if (p.name === parent.name) return [];
+      const pr = p.peers[parent.name];
+      if (typeof pr !== "string") return [];
+      const otherSatisfies = installedParent.some(v => v !== parent.version && Bun.semver.satisfies(v, pr));
+      return Bun.semver.satisfies(parent.version, pr) && !otherSatisfies ? [{ who: `${p.name}@${p.version} (peer)`, range: pr }] : [];
+    });
+    const allConstraints = [...accepted, ...peerConstraints];
+    const acceptsDesc = allConstraints.map(c => `${c.who} accepts ${c.range}`).join(", ");
+    const parentDoc = await getPackument(parent.name);
+    if (!parentDoc) return block(parent.name, parent.version, acceptsDesc, `cannot read metadata for ${parent.name}`);
+
+    const parentOwnFixes = (base.facts.packages[`npm|${parent.name}|${parent.version}`]?.advisories ?? []).map(a => a.fixed);
+    const allowPre = parent.version.includes("-");
+    const candidates = Object.keys(parentDoc.versions).filter(v =>
+      VERSION.test(v) && (allowPre || !v.includes("-")) && Bun.semver.order(v, parent.version) > 0 && branchOf(v) === branchOf(parent.version),
+    ).sort(Bun.semver.order);
+
+    const reasons = new Set<string>();
+    let chosen: { version: string; dropped: boolean } | undefined;
+    for (const v of candidates) {
+      if (!allConstraints.every(c => Bun.semver.satisfies(v, c.range))) { reasons.add("out of range"); continue; }
+      const meta = dict(parentDoc.versions[v]);
+      if (meta.deprecated) { reasons.add("deprecated"); continue; }
+      const at = Date.parse(String(dict(parentDoc.time)[v]));
+      if (!Number.isFinite(at)) { reasons.add("unknown release date"); continue; }
+      if (now - at < minAgeDays * DAY_MS) {
+        reasons.add(`too fresh (available from ${new Date(at + minAgeDays * DAY_MS).toISOString().slice(0, 10)})`);
+        continue;
+      }
+      if ((parentOwnFixes.length && !fixesAll(v, parentOwnFixes)) || base.facts.packages[`npm|${parent.name}|${v}`]?.advisories?.length) {
+        reasons.add("parent itself is vulnerable");
+        continue;
+      }
+      const depRange = dict(meta.dependencies)[name] ?? dict(meta.optionalDependencies)[name];
+      const peerRange = dict(meta.peerDependencies)[name];
+      const rangeToCheck = typeof depRange === "string" ? depRange : typeof peerRange === "string" ? peerRange : undefined;
+      if (rangeToCheck !== undefined) {
+        const chk = checkDepRange(rangeToCheck);
+        if (!chk.ok) { reasons.add(chk.why); continue; }
+        chosen = { version: v, dropped: false };
+        break;
+      }
+      chosen = { version: v, dropped: true };
+      break;
+    }
+    if (!chosen) {
+      const inRangeReasons = [...reasons].filter(r => r !== "out of range");
+      const why = inRangeReasons.length ? inRangeReasons.join(", ")
+        : reasons.has("out of range") ? "no newer version in range" : "no newer version in the same major";
+      return block(parent.name, parent.version, acceptsDesc, why);
+    }
+    items.push({
+      finding, severity: finding.severity ?? "medium", lockfile,
+      name: parent.name, current: parent.version, target: chosen.version,
+      parentFix: { package: name, current, target, dropped: chosen.dropped },
+    });
+  }
+  return { items };
+}
+
 /** The version to reach, or why a person must decide. */
 async function planItem(
   finding: Finding,
@@ -359,7 +516,17 @@ async function planItem(
 
   target = lowestFix(current, base.facts.packages[finding.id!]!.advisories.map(a => a.fixed)) ?? null;
   if (!target) return decide("no-fix-known", "no version fixes every advisory");
-  if (!major && branchOf(current) !== branchOf(target)) return decide("major-needed", `the lowest fix, ${target}, may break what uses ${current}`);
+  if (!major && branchOf(current) !== branchOf(target)) {
+    let lockGraph: LockGraph, lockDeclared: Map<string, string[]>;
+    try {
+      lockGraph = parseLockfile(pm, readOwn(tree, lockfile)!, hosts);
+      lockDeclared = readDeclared(tree, lockfile, lockGraph);
+    } catch (error) { return decide("hostile-config", (error as Error).message); }
+    if (isDeclared(lockDeclared, name, current)) return decide("major-needed", `the lowest fix, ${target}, may break what uses ${current}`);
+    const parentPlan = await planParentFixes(finding, name, current, target, lockfile, base, lockGraph, lockDeclared, getPackument, policy.minAgeDays, now);
+    if ("items" in parentPlan) return parentPlan;
+    return decide("major-needed", parentPlan.detail);
+  }
   const doc = await getPackument(name);
   const at = doc ? Date.parse(String(dict(doc.time)[target])) : NaN;
   if (!Number.isFinite(at)) return decide("unknown-age", `publication date of ${target} unknown`);
@@ -464,30 +631,42 @@ export class Upgrade {
     this.applied = []; this.changes = [];
     if (!items.length) return null;
     try {
+      // When two items upgrade the same package copy, resolve toward the highest target.
+      const effective: Item[] = [];
+      for (const item of items) {
+        const prev = effective.findIndex(e => e.name === item.name && e.current === item.current);
+        if (prev < 0) effective.push(item);
+        else if (Bun.semver.order(item.target, effective[prev]!.target) > 0) effective[prev] = item;
+      }
       const overridesIn = (graph: LockGraph, wanted: Item[]) => wanted.flatMap(item => parentsOf(graph, item.name, item.current).map(p => [`${p.name}@${p.version}`, item] as [string, Item]));
       // Exact pins bring the lowest fix in. Without them again, the package manager keeps the locked versions its
       // ranges accept: only what a parent refuses comes back, and only that needs an override for good.
-      const moved = (id: string) => items.filter(i => `${i.name}@${i.current}` === id).map(i => `${i.name}@${i.target}`);
-      const initialOverrides = overridesIn(this.base, items).flatMap(([parent, item]) => [parent, ...moved(parent)].map(p => [p, item] as [string, Item]));
-      this.edit(items, true, initialOverrides);
+      const moved = (id: string) => effective.filter(i => `${i.name}@${i.current}` === id).map(i => `${i.name}@${i.target}`);
+      const initialOverrides = overridesIn(this.base, effective).flatMap(([parent, item]) => [parent, ...moved(parent)].map(p => [p, item] as [string, Item]));
+      this.edit(effective, true, initialOverrides);
       await this.resolve();
-      this.edit(items, false, []);
+      this.edit(effective, false, []);
       let next = await this.resolve();
-      const overrides = overridesIn(next, items);
+      const overrides = overridesIn(next, effective);
       if (overrides.length) {
-        this.edit(items, false, overrides);
+        if (items.some(i => i.parentFix && overrides.some(([, o]) => o.name === i.name && o.current === i.current))) {
+          return "parent upgrade would need an override";
+        }
+        this.edit(effective, false, overrides);
         next = await this.resolve();
       }
       // For an explicit major, keep exact pins if raising to a caret range let the resolver jump past the target.
-      const exact = allowMajors && compareLockfiles(this.base, next, items.map(i => i.name), allowMajors).problems.some(p => p.includes("exceeds target"));
+      const exact = allowMajors && compareLockfiles(this.base, next, effective.map(i => i.name), allowMajors).problems.some(p => p.includes("exceeds target"));
       if (exact) {
-        this.edit(items, true, overrides);
+        this.edit(effective, true, overrides);
         next = await this.resolve();
       }
 
-      const left = items.filter(i => next.packages.has(`${i.name}@${i.current}`));
+      const left = effective.filter(i => next.packages.has(`${i.name}@${i.current}`));
       if (left.length) return `still locked: ${left.map(i => `${i.name} ${i.current}`).join(", ")}`;
-      const { changes, problems } = compareLockfiles(this.base, next, items.map(i => i.name), allowMajors);
+      const stillVuln = items.filter(i => i.parentFix && next.packages.has(`${i.parentFix.package}@${i.parentFix.current}`));
+      if (stillVuln.length) return `still locked: ${[...new Set(stillVuln.map(i => `${i.parentFix!.package} ${i.parentFix!.current}`))].join(", ")}`;
+      const { changes, problems } = compareLockfiles(this.base, next, effective.map(i => i.name), allowMajors);
       if (problems.length) return problems.join("; ");
       this.changes = changes.map(c => ({ lockfile: this.lockfile, ...c }));
       this.applied = items.map(item => {
@@ -497,12 +676,19 @@ export class Upgrade {
             const wanted = exact ? item.target : raise(range, item.target);
             return wanted === range ? [] : [`${f}: ${range} -> ${wanted}`];
           }));
-        const parents = overrides.filter(([, i]) => i === item).map(([parent]) => parent);
+        const parents = overrides.filter(([, i]) => i.name === item.name && i.current === item.current).map(([parent]) => parent);
+        if (item.parentFix && raised.length) throw new Error("parent upgrade would modify declared range");
         const peerNote = item.companionOf ? [`peer of ${item.companionOf}`] : [];
+        const parentNote = item.parentFix ? [(() => {
+          const movedTo = versionsOf(next, item.parentFix!.package).filter(v => v !== item.parentFix!.current && Bun.semver.order(v, item.parentFix!.current) > 0);
+          return item.parentFix!.dropped && !movedTo.length
+            ? `drops ${item.parentFix!.package} ${item.parentFix!.current} (parent upgrade)`
+            : `fixes ${item.parentFix!.package} ${item.parentFix!.current}${movedTo.length ? ` -> ${movedTo.join(", ")}` : ""} (parent upgrade)`;
+        })()] : [];
         return {
           key: item.finding.key, severity: item.severity, lockfile: this.lockfile, package: item.name, current: item.current, target,
           strategy: parents.length ? "override" : raised.length ? "direct" : "in-range",
-          detail: [...peerNote, ...raised, ...(parents.length ? [`${this.pm === "bun" ? "override for the whole project" : "override"}, to remove once ${parents.join(", ")} accepts ${item.target}`] : [])].join("; ") || "inside the declared ranges, lockfile only",
+          detail: [...peerNote, ...parentNote, ...raised, ...(parents.length ? [`${this.pm === "bun" ? "override for the whole project" : "override"}, to remove once ${parents.join(", ")} accepts ${item.target}`] : [])].join("; ") || "inside the declared ranges, lockfile only",
         };
       });
       return null;
@@ -720,14 +906,31 @@ export async function bump(options: BumpOptions, env: Env = process.env, interna
       try {
         upgrade = new Upgrade(tree, lockfile, hosts, (pm, dir) => execute([...resolveSandbox.prefix, ...resolveCommand(pm, receipt.minAgeDays)], dir, resolveEnv, options.timeoutMs));
       } catch (error) { for (const item of all) decide(item, "hostile-config", (error as Error).message); continue; }
+      const pinnedParentKeys = new Map<string, string>();
+      for (const item of all) {
+        const pin = upgrade.pinned(item);
+        if (pin && item.parentFix) pinnedParentKeys.set(item.finding.key, `${item.name}@${item.current} (${pin})`);
+      }
       const items = all.filter(item => {
+        if (item.parentFix && pinnedParentKeys.has(item.finding.key)) return false;
         const pin = upgrade.pinned(item);
         if (pin) decide(item, "pinned-by-repo", `the repository chose ${pin}: read why before changing it`);
         return !pin;
       });
+      const reportedPins = new Set<string>();
+      for (const item of all) {
+        if (!item.parentFix || !pinnedParentKeys.has(item.finding.key) || reportedPins.has(item.finding.key)) continue;
+        reportedPins.add(item.finding.key);
+        const pf = item.parentFix;
+        receipt.decisions.push({
+          key: item.finding.key, severity: item.severity, lockfile, package: pf.package, current: pf.current, target: pf.target,
+          reason: "major-needed",
+          detail: `the lowest fix, ${pf.target}, may break what uses ${pf.current}; parent ${pinnedParentKeys.get(item.finding.key)} is pinned by an override (one level only, no grandparent search)`,
+        });
+      }
       if (majorCandidate && items.length !== all.length) return "nothing-fixable";
       const allowMajors = majorCandidate ? new Map(items.map(i => [i.name, i.target])) : undefined;
-      // Together when possible; otherwise one after the other (never dropping part of a --major plan).
+      // Together when possible; otherwise one group after the other (never dropping part of a --major or parent-fix plan).
       let good = items, failed = await upgrade.attempt(items, allowMajors);
       if (failed) {
         if (majorCandidate) {
@@ -735,11 +938,26 @@ export async function bump(options: BumpOptions, env: Env = process.env, interna
           decide(primaryItem, "not-resolved", redact(failed, secrets).slice(0, 600));
           return "nothing-fixable";
         }
-        good = [];
+        const groups: Item[][] = [];
         for (const item of items) {
-          failed = items.length === 1 ? failed : await upgrade.attempt([...good, item]);
-          if (failed) decide(item, "not-resolved", redact(failed, secrets).slice(0, 600));
-          else good.push(item);
+          const g = item.parentFix ? groups.find(xs => xs.some(x => x.parentFix && x.finding.key === item.finding.key)) : undefined;
+          if (g) g.push(item);
+          else groups.push([item]);
+        }
+        good = [];
+        for (const group of groups) {
+          failed = groups.length === 1 ? failed : await upgrade.attempt([...good, ...group]);
+          if (failed) {
+            const rep = group[0]!;
+            if (rep.parentFix) {
+              receipt.decisions.push({
+                key: rep.finding.key, severity: rep.severity, lockfile,
+                package: rep.parentFix.package, current: rep.parentFix.current, target: rep.parentFix.target,
+                reason: "major-needed",
+                detail: `the lowest fix, ${rep.parentFix.target}, may break what uses ${rep.parentFix.current}; parent upgrade (${group.map(i => `${i.name}@${i.current}->${i.target}`).join(", ")}) did not resolve (${redact(failed, secrets).slice(0, 400)}; one level only, no grandparent search)`,
+              });
+            } else decide(rep, "not-resolved", redact(failed, secrets).slice(0, 600));
+          } else good.push(...group);
         }
         if (failed) failed = await upgrade.attempt(good);
         if (failed) throw new Error(`${lockfile}: ${failed}`);

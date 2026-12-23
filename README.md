@@ -138,6 +138,8 @@ Test a Dependabot PR head in a throwaway checkout using the repo's frozen instal
 ### `bump`
 Upgrade vulnerable npm/pnpm/bun packages to the lowest version in the same compatibility branch that fixes all advisories and is at least 7 days old. Re-scans and runs checks before and after; commits locally only if both agree. Never pushes.
 
+When a transitive vulnerability requires a major version, `bump` checks one level up for newer same-branch versions of every parent that stay inside all accepted ranges (dependents, peer ranges, and declared ranges), meet the release-age floor, are not deprecated or known vulnerable, and drop the package or require a fixed version. If every parent qualifies, it tries them together as lockfile-only `in-range` upgrades with no override; otherwise it keeps `major-needed`, names the blocking parent and what it accepts, and does not search grandparents.
+
 ```sh
 ./teire bump --origin /path/to/repo --min-severity high --out /path/to/bump-receipt.json
 ```
