@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bump } from "../src/bump";
@@ -11,7 +11,8 @@ import { TEST_OWNER, writeTeireConfig } from "./config-fixture";
 
 const dirs: string[] = [];
 const makeTemp = (prefix: string) => {
-  const d = mkdtempSync(join(tmpdir(), prefix));
+  // Resolve symlinks (e.g. /var -> /private/var on macOS) so paths match git's canonical gitdir and realpathSync.
+  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   dirs.push(d);
   return d;
 };
@@ -77,7 +78,7 @@ describe("sandbox review: defect 2 — includeIf.gitdir filters on linked worktr
     await f.commit();
     const mark = join(f.root, "includeif-ran");
     writeFileSync(join(f.repo, ".git/wt.cfg"), `[filter "wt"]\n\tsmudge = touch ${mark}; cat\n\tclean = touch ${mark}; cat\n`);
-    git(f.repo, "config", `includeIf.gitdir:${f.repo}/.git/worktrees/.path`, join(f.repo, ".git/wt.cfg"));
+    git(f.repo, "config", `includeIf.gitdir:${f.repo.replaceAll("\\", "/")}/.git/worktrees/.path`, join(f.repo, ".git/wt.cfg").replaceAll("\\", "/"));
     await f.bump({ commands: NPM });
     expect(existsSync(mark)).toBe(false);
   }, E2E);
@@ -93,7 +94,8 @@ describe("sandbox review: defect 2 — includeIf.gitdir filters on linked worktr
     git(origin, "commit", "-qm", "init");
     const mark = join(root, "incif-wt-ran");
     writeFileSync(join(origin, ".git/wt.cfg"), `[filter "wt"]\n\tsmudge = touch ${mark}; cat\n\tclean = touch ${mark}; cat\n`);
-    git(origin, "config", `includeIf.gitdir:${origin}/.git/worktrees/.path`, join(origin, ".git/wt.cfg"));
+    // Git's includeIf.gitdir pattern matching expects forward slashes even on Windows.
+    git(origin, "config", `includeIf.gitdir:${origin.replaceAll("\\", "/")}/.git/worktrees/.path`, join(origin, ".git/wt.cfg").replaceAll("\\", "/"));
     const originOpts = await safeGitOptions(origin, safeGitEnv({ PATH: process.env.PATH }));
     git(origin, ...originOpts, "worktree", "add", "--no-checkout", "-q", "--detach", wt, "HEAD");
     const wtOpts = await safeGitOptions(wt, safeGitEnv({ PATH: process.env.PATH }));

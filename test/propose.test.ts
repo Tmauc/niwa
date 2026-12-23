@@ -2,16 +2,18 @@ import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { BumpReceipt } from "../src/bump";
-import type { Env } from "../src/process";
+import { execute, type Env } from "../src/process";
 import { describe as text, PROPOSAL_TITLE, propose } from "../src/propose";
 import { TEST_OWNER, writeTeireConfig } from "./config-fixture";
 
 const folders: string[] = [];
 afterEach(() => { for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-/** A proven commit on a side branch of a shallow clone, as bump leaves it; pushes are noted, GitHub is a script. */
+interface FakeGh { info: object; head: string; open: object[]; prUrl: string }
+
+/** A proven commit on a side branch of a shallow clone, as bump leaves it; pushes are noted, GitHub is a script (or exec stub on Windows). */
 function setup(gh: { visibility?: string; head?: string; open?: object[]; name?: string; fork?: boolean } = {}, over: Partial<BumpReceipt> = {}) {
   const root = mkdtempSync(join(tmpdir(), "teire-propose-")); folders.push(root);
   const source = join(root, "source"), clone = join(root, "clone"), bin = join(root, "bin"), log = join(root, "log");
@@ -26,17 +28,46 @@ function setup(gh: { visibility?: string; head?: string; open?: object[]; name?:
     baseSteps: [{ command: "bun run lint", exit: 0, timedOut: false, durationMs: 1, tail: "" }, { command: "bun run build", exit: 1, timedOut: false, durationMs: 1, tail: "" }],
     candidateSteps: [{ command: "bun run lint", exit: 0, timedOut: false, durationMs: 1, tail: "" }, { command: "bun run build", exit: 1, timedOut: false, durationMs: 1, tail: "" }], ...over };
   const file = join(root, "receipt.json"); writeFileSync(file, JSON.stringify(receipt)); writeFileSync(log, "");
-  const info = { nameWithOwner: gh.name ?? `${TEST_OWNER}/demo`, visibility: gh.visibility ?? "PRIVATE", isArchived: false, isFork: gh.fork ?? false, defaultBranchRef: { name: "main" } };
-  const script = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
-  script("gh", `echo "gh token=$GH_TOKEN $*" >> ${log}\ncase "$*" in "repo view"*) echo '${JSON.stringify(info)}';; api*) echo ${gh.head ?? base};; "pr list"*) echo '${JSON.stringify(gh.open ?? [])}';; "pr create"*) echo https://github.com/${TEST_OWNER}/demo/pull/9;; *) exit 1;; esac`);
-  script("git", `case " $* " in *" push "*) echo "PUSH $*" >> ${log}; exit 0;; esac\nexec ${Bun.which("git")} "$@"`);
-  const env: Env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(root, "home"), LANG: "C", GH_TOKEN: "read-only", TEIRE_CONFIG: writeTeireConfig(root) };
-  return { file, env, commit, log: () => readFileSync(log, "utf8"), receipt };
+  const fakeGh: FakeGh = {
+    info: { nameWithOwner: gh.name ?? `${TEST_OWNER}/demo`, visibility: gh.visibility ?? "PRIVATE", isArchived: false, isFork: gh.fork ?? false, defaultBranchRef: { name: "main" } },
+    head: gh.head ?? base,
+    open: gh.open ?? [],
+    prUrl: `https://github.com/${TEST_OWNER}/demo/pull/9`,
+  };
+  const writeShGh = () => {
+    const script = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+    script("gh", `echo "gh token=$GH_TOKEN $*" >> ${log}\ncase "$*" in "repo view"*) echo '${JSON.stringify(fakeGh.info)}';; api*) echo ${fakeGh.head};; "pr list"*) echo '${JSON.stringify(fakeGh.open)}';; "pr create"*) echo ${fakeGh.prUrl};; *) exit 1;; esac`);
+    script("git", `case " $* " in *" push "*) echo "PUSH $*" >> ${log}; exit 0;; esac\nexec ${Bun.which("git")} "$@"`);
+  };
+  if (process.platform !== "win32") writeShGh();
+  const seenGhEnvs: Env[] = [];
+  const exec: typeof execute = (argv, cwd, cmdEnv, timeoutMs, limit) => {
+    if (argv[0] === "gh") {
+      seenGhEnvs.push({ ...cmdEnv });
+      const args = argv.slice(1);
+      writeFileSync(log, `${readFileSync(log, "utf8")}gh token=${cmdEnv.GH_TOKEN ?? ""} ${args.join(" ")}\n`);
+      const ok = (stdout: string) => Promise.resolve({ code: 0, signal: null, durationMs: 0, stdout: `${stdout}\n`, stderr: "", timedOut: false, missing: false, truncated: false });
+      if (args[0] === "repo" && args[1] === "view") return ok(JSON.stringify(fakeGh.info));
+      if (args[0] === "api") return ok(fakeGh.head);
+      if (args[0] === "pr" && args[1] === "list") return ok(JSON.stringify(fakeGh.open));
+      if (args[0] === "pr" && args[1] === "create") return ok(fakeGh.prUrl);
+      return Promise.resolve({ code: 1, signal: null, durationMs: 0, stdout: "", stderr: "unexpected gh call", timedOut: false, missing: false, truncated: false });
+    }
+    if (argv[0] === "git" && argv.includes("push")) {
+      writeFileSync(log, `${readFileSync(log, "utf8")}PUSH ${argv.slice(1).join(" ")}\n`);
+      return Promise.resolve({ code: 0, signal: null, durationMs: 0, stdout: "", stderr: "", timedOut: false, missing: false, truncated: false });
+    }
+    return execute(argv, cwd, cmdEnv, timeoutMs, limit);
+  };
+  const setGh = (next: Partial<FakeGh>) => { Object.assign(fakeGh, next); if (process.platform !== "win32") writeShGh(); };
+  const run = (receiptPath = file, runEnv = env) => propose(receiptPath, runEnv, process.platform === "win32" ? { exec } : undefined);
+  const env: Env = { PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: join(root, "home"), LANG: "C", GH_TOKEN: "read-only", TEIRE_CONFIG: writeTeireConfig(root) };
+  return { file, env, commit, log: () => readFileSync(log, "utf8"), receipt, setGh, run, exec, seenGhEnvs };
 }
 
 test("one push, to the owner's repository, on a reserved branch, then a draft", async () => {
   const s = setup();
-  expect(await propose(s.file, s.env)).toEqual({ url: `https://github.com/${TEST_OWNER}/demo/pull/9`, branch: `teire/security-${s.commit.slice(0, 10)}` });
+  expect(await s.run()).toEqual({ url: `https://github.com/${TEST_OWNER}/demo/pull/9`, branch: `teire/security-${s.commit.slice(0, 10)}` });
   const log = s.log();
   expect(log.match(/^PUSH /gm)).toHaveLength(1);
   expect(log).toContain(`push --quiet https://github.com/${TEST_OWNER}/demo.git ${s.commit}:refs/heads/teire/security-${s.commit.slice(0, 10)}`);
@@ -54,8 +85,8 @@ test("nothing is pushed without a proof, on a moved branch, over an open proposa
     [{ name: "other/demo" }, {}, "not an active"], [{ fork: true }, {}, "not an active"], [{}, { branch: "HEAD~1" }, ""],
   ] as [object, Partial<BumpReceipt>, string][]) {
     const s = setup(gh, over);
-    expect(propose(s.file, s.env)).rejects.toThrow(message);
-    await propose(s.file, s.env).catch(() => {});
+    expect(s.run()).rejects.toThrow(message);
+    await s.run().catch(() => {});
     expect(s.log()).not.toContain("PUSH"); expect(s.log()).not.toContain("pr create");
   }
 }, 60_000);
@@ -104,18 +135,37 @@ test("refs/replace, a .source file, or a deleted .source cannot bypass the TanSt
   expect(s3.log()).toBe("");
 });
 
-test("propose strips GH_HOST, GH_ENTERPRISE_TOKEN and GIT_* before invoking gh and git", async () => {
+test("propose strips GH_HOST, GH_ENTERPRISE_TOKEN and GIT_* before invoking gh and git (case-insensitive)", async () => {
   const s = setup();
-  const bin = join(s.receipt.worktree!, "..", "bin2");
-  const envLog = join(s.receipt.worktree!, "..", "envlog");
-  mkdirSync(bin);
-  writeFileSync(envLog, "");
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf 'HOST=%s ENT=%s GHENT=%s REPO=%s\\n' "$GH_HOST" "$GH_ENTERPRISE_TOKEN" "$GITHUB_ENTERPRISE_TOKEN" "$GH_REPO" >> ${envLog}\nexec ${join(s.receipt.worktree!, "..", "bin", "gh")} "$@"\n`);
-  chmodSync(join(bin, "gh"), 0o755);
-  await propose(s.file, { ...s.env, PATH: `${bin}:${s.env.PATH}`, GH_HOST: "evil.example", GH_ENTERPRISE_TOKEN: "ent-secret", GITHUB_ENTERPRISE_TOKEN: "gh-ent", GH_REPO: "other/evil", GIT_REPLACE_REF_BASE: "refs/evil/" });
-  const lines = readFileSync(envLog, "utf8").trim().split("\n");
-  expect(lines.length).toBeGreaterThan(0);
-  for (const line of lines) expect(line).toBe("HOST= ENT= GHENT= REPO=");
+  const dirtyEnv: Env = {
+    ...s.env,
+    GH_HOST: "evil.example",
+    GH_ENTERPRISE_TOKEN: "ent-secret",
+    GITHUB_ENTERPRISE_TOKEN: "gh-ent",
+    GH_REPO: "other/evil",
+    GIT_REPLACE_REF_BASE: "refs/evil/",
+    gh_token: "lower-token",
+    git_config_global: "/evil/gitconfig",
+  };
+  if (process.platform !== "win32") {
+    const bin = join(s.receipt.worktree!, "..", "bin2");
+    const envLog = join(s.receipt.worktree!, "..", "envlog");
+    mkdirSync(bin);
+    writeFileSync(envLog, "");
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf 'HOST=%s ENT=%s GHENT=%s REPO=%s LOWER=%s GITC=%s\\n' "$GH_HOST" "$GH_ENTERPRISE_TOKEN" "$GITHUB_ENTERPRISE_TOKEN" "$GH_REPO" "$gh_token" "$git_config_global" >> ${envLog}\nexec ${join(s.receipt.worktree!, "..", "bin", "gh")} "$@"\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+    await propose(s.file, { ...dirtyEnv, PATH: `${bin}${delimiter}${s.env.PATH}` });
+    const lines = readFileSync(envLog, "utf8").trim().split("\n");
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) expect(line).toBe("HOST= ENT= GHENT= REPO= LOWER= GITC=");
+  }
+  await propose(s.file, dirtyEnv, { exec: s.exec });
+  expect(s.seenGhEnvs.length).toBeGreaterThan(0);
+  for (const seen of s.seenGhEnvs) {
+    for (const k of Object.keys(seen)) {
+      expect(/^(?:GH_TOKEN|GITHUB_TOKEN|GH_HOST|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GH_REPO|GIT_)/i.test(k)).toBe(false);
+    }
+  }
 });
 
 test("propose verifies the commit has r.base as its sole parent and validates receipt proof invariants", async () => {
@@ -157,20 +207,20 @@ test("propose verifies the commit has r.base as its sole parent and validates re
 test("propose fails closed on 200+ open PRs, case/space duplicates, default branch collision, and unknown visibility", async () => {
   const many = Array.from({ length: 200 }, (_, i) => ({ headRefName: `feat/${i}`, title: `feat ${i}`, url: `https://example/${i}` }));
   const s1 = setup({ open: many });
-  await expect(propose(s1.file, s1.env)).rejects.toThrow("too many open pull requests");
+  await expect(s1.run()).rejects.toThrow("too many open pull requests");
   expect(s1.log()).not.toContain("PUSH");
 
   const s2 = setup({ open: [{ headRefName: "TEIRE/SECURITY-abc1234567", title: "", url: "https://example/pr" }] });
-  await expect(propose(s2.file, s2.env)).rejects.toThrow("already open");
+  await expect(s2.run()).rejects.toThrow("already open");
   expect(s2.log()).not.toContain("PUSH");
 
   const s3 = setup({ open: [{ headRefName: "other", title: "FIX(DEPS): pkg (SECURITY) ", url: "https://example/pr" }] });
-  await expect(propose(s3.file, s3.env)).rejects.toThrow("already open");
+  await expect(s3.run()).rejects.toThrow("already open");
   expect(s3.log()).not.toContain("PUSH");
 
   // Unknown visibility (e.g. INTERNAL) hides open vulnerability names
   const s4 = setup({ visibility: "INTERNAL" });
-  const res = await propose(s4.file, s4.env);
+  const res = await s4.run();
   expect(res.branch).toMatch(/^teire\/security-/);
   expect(s4.log()).not.toContain("left-lib");
   expect(s4.log()).toContain("One known vulnerability remains");
@@ -216,12 +266,9 @@ test("propose rejects commits with extra files, workflows, symlinks, changed scr
   ];
   for (const c of cases) {
     const { s, base, commit } = makeCommit(c.files, c.baseFiles, c.symlinks);
-    const info = { nameWithOwner: `${TEST_OWNER}/demo`, visibility: "PRIVATE", isArchived: false, isFork: false, defaultBranchRef: { name: "main" } };
-    const bin = join(s.receipt.worktree!, "..", "bin");
-    const log = join(s.receipt.worktree!, "..", "log");
-    writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "gh $*" >> ${log}\ncase "$*" in "repo view"*) echo '${JSON.stringify(info)}';; api*) echo ${base};; "pr list"*) echo '[]';; "pr create"*) echo https://github.com/${TEST_OWNER}/demo/pull/9;; *) exit 1;; esac\n`);
+    s.setGh({ head: base, open: [] });
     writeFileSync(s.file, JSON.stringify({ ...s.receipt, base, commit, changedFiles: c.changedFiles }));
-    await expect(propose(s.file, s.env), c.name).rejects.toThrow(c.expectErr);
+    await expect(s.run(), c.name).rejects.toThrow(c.expectErr);
     expect(s.log(), c.name).not.toContain("PUSH");
   }
 
@@ -230,12 +277,9 @@ test("propose rejects commits with extra files, workflows, symlinks, changed scr
     { "package.json": JSON.stringify({ name: "demo", scripts: { test: "node -e 0" }, dependencies: { "a-lib": "1.0.1" } }), "package-lock.json": validNextLock },
     { "package.json": validBasePkg, "package-lock.json": validBaseLock },
   );
-  const info = { nameWithOwner: `${TEST_OWNER}/demo`, visibility: "PRIVATE", isArchived: false, isFork: false, defaultBranchRef: { name: "main" } };
-  const bin = join(good.s.receipt.worktree!, "..", "bin");
-  const log = join(good.s.receipt.worktree!, "..", "log");
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "gh $*" >> ${log}\ncase "$*" in "repo view"*) echo '${JSON.stringify(info)}';; api*) echo ${good.base};; "pr list"*) echo '[]';; "pr create"*) echo https://github.com/${TEST_OWNER}/demo/pull/10;; *) exit 1;; esac\n`);
+  good.s.setGh({ head: good.base, open: [], prUrl: `https://github.com/${TEST_OWNER}/demo/pull/10` });
   writeFileSync(good.s.file, JSON.stringify({ ...good.s.receipt, base: good.base, commit: good.commit, changedFiles: ["package.json", "package-lock.json"] }));
-  expect((await propose(good.s.file, good.s.env)).url).toBe(`https://github.com/${TEST_OWNER}/demo/pull/10`);
+  expect((await good.s.run()).url).toBe(`https://github.com/${TEST_OWNER}/demo/pull/10`);
 });
 
 test("describe escapes table pipes, sanitizes title/strategy/bun/bidi/empty values, and redacts secrets and home paths", async () => {
@@ -370,10 +414,7 @@ test("propose accepts a valid major receipt and rejects a commit moving another 
     git("add", "-A");
     const commit = git("commit-tree", git("write-tree"), "-p", base, "-m", "major");
     git("branch", "-f", "proof", commit);
-    const info = { nameWithOwner: `${TEST_OWNER}/demo`, visibility: "PRIVATE", isArchived: false, isFork: false, defaultBranchRef: { name: "main" } };
-    const bin = join(cwd, "..", "bin");
-    const log = join(cwd, "..", "log");
-    writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "gh $*" >> ${log}\ncase "$*" in "repo view"*) echo '${JSON.stringify(info)}';; api*) echo ${base};; "pr list"*) echo '[]';; "pr create"*) echo https://github.com/${TEST_OWNER}/demo/pull/42;; *) exit 1;; esac\n`);
+    s.setGh({ head: base, open: [], prUrl: `https://github.com/${TEST_OWNER}/demo/pull/42` });
     writeFileSync(s.file, JSON.stringify({
       ...s.receipt, base, commit, changedFiles: ["package.json", "package-lock.json"],
       major: { package: "vitest", from: "3.0.0", to: "4.0.0", companions: ["@vitest/ui"] },
@@ -388,21 +429,21 @@ test("propose accepts a valid major receipt and rejects a commit moving another 
   };
 
   const good = makeMajor({ vitest: "4.0.0", "@vitest/ui": "4.0.0", other: "1.0.0" }, { vitest: "^4.0.0", "@vitest/ui": "^4.0.0" });
-  expect((await propose(good.file, good.env)).url).toBe(`https://github.com/${TEST_OWNER}/demo/pull/42`);
+  expect((await good.run()).url).toBe(`https://github.com/${TEST_OWNER}/demo/pull/42`);
   expect(good.log()).toContain("fix(deps)!: vitest 3.0.0 -> 4.0.0 (major, security)");
   expect(good.log()).toContain("pr create --draft");
 
   // Another open major proposal with the new title format is also detected as already open.
   const dup = setup({ open: [{ headRefName: "manual", title: "fix(deps)!: vitest 3.0.0 -> 4.0.0 (major, security)", url: "u" }] });
-  await expect(propose(dup.file, dup.env)).rejects.toThrow("already open");
+  await expect(dup.run()).rejects.toThrow("already open");
 
   // Tampered commit that also moves `other` to a new major is refused.
   const extraMajor = makeMajor({ vitest: "4.0.0", "@vitest/ui": "4.0.0", other: "2.0.0" }, { vitest: "^4.0.0", "@vitest/ui": "^4.0.0" });
-  await expect(propose(extraMajor.file, extraMajor.env)).rejects.toThrow(/unrelated|major/i);
+  await expect(extraMajor.run()).rejects.toThrow(/unrelated|major/i);
   expect(extraMajor.log()).not.toContain("PUSH");
 
   // Tampered commit that jumps vitest past the proven target (4.0.0 -> 5.0.0) is refused.
   const pastTarget = makeMajor({ vitest: "5.0.0", "@vitest/ui": "4.0.0", other: "1.0.0" }, { vitest: "^5.0.0", "@vitest/ui": "^4.0.0" });
-  await expect(propose(pastTarget.file, pastTarget.env)).rejects.toThrow(/exceeds target/i);
+  await expect(pastTarget.run()).rejects.toThrow(/exceeds target/i);
   expect(pastTarget.log()).not.toContain("PUSH");
 });

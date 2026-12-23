@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { githubAuthEnv, planCommands, prSandboxArgv } from "../src/pr";
+import { createSandbox, githubAuthEnv, planCommands, prSandboxArgv } from "../src/pr";
 import { startRegistryProxy } from "../src/proxy";
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 
 const dir = (files: string[], scripts: Record<string, string> = {}) => ({ has: (f: string) => files.includes(f), scripts });
 
@@ -38,7 +38,7 @@ describe("githubAuthEnv", () => {
   });
 });
 
-import { buildLinuxSandboxArgv, execute, findBwrap } from "../src/process";
+import { buildLinuxSandboxArgv, execute, findBwrap, reducedEnv } from "../src/process";
 import { createServer } from "node:net";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -57,6 +57,26 @@ describe("buildLinuxSandboxArgv", () => {
     expect(argv.at(-1)).toBe("--");
     for (const flag of ["--disable-userns", "--new-session"]) expect(argv).toContain(flag);
   });
+});
+
+describe("reducedEnv", () => {
+  test("keeps Windows runtime vars and matches PATH case-insensitively while stripping secrets", () => {
+    const win = reducedEnv({ Path: "C:\\Windows\\System32", SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe", USERPROFILE: "C:\\Users\\me", GH_TOKEN: "secret" }, "win32");
+    expect(win).toEqual({ Path: "C:\\Windows\\System32", SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe", USERPROFILE: "C:\\Users\\me" });
+    const lin = reducedEnv({ PATH: "/usr/bin", HOME: "/home/me", SystemRoot: "C:\\Windows", GH_TOKEN: "secret" }, "linux");
+    expect(lin).toEqual({ PATH: "/usr/bin", HOME: "/home/me" });
+  });
+});
+
+test.skipIf(process.platform === "linux")("createSandbox refuses clearly outside Linux (skipped on Linux: sandbox exists here)", async () => {
+  const parent = mkdtempSync(join(tmpdir(), "teire-nonlinux-"));
+  try {
+    const s = await createSandbox({ parent, writable: [], env: { PATH: process.env.PATH } });
+    expect(s.blocked).toContain("only implemented on Linux");
+    s.close();
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
 });
 
 // Real escape attempts, run inside the sandbox; each line printed is a way out that worked.

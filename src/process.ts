@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 
 export type Env = Record<string, string | undefined>;
 export interface Execution {
@@ -14,8 +14,16 @@ export interface Execution {
   truncated: boolean;
 }
 
-export function reducedEnv(env: Env): Env {
-  return Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG"].flatMap(k => env[k] ? [[k, env[k]]] : []));
+export function reducedEnv(env: Env, platform: NodeJS.Platform = process.platform): Env {
+  const keys = platform === "win32"
+    ? ["PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "SYSTEMDRIVE"]
+    : ["PATH", "HOME", "TMPDIR", "LANG"];
+  const out: Env = {};
+  for (const key of keys) {
+    const found = platform === "win32" ? Object.keys(env).find(k => k.toLowerCase() === key.toLowerCase()) : key;
+    if (found && env[found]) out[found] = env[found];
+  }
+  return out;
 }
 
 /** Git options that disable hooks, fsmonitor, attributes files and signing. */
@@ -182,7 +190,8 @@ export function buildLinuxSandboxArgv(params: { homes: string[]; writable: strin
   // Mount all home tmpfs layers before binding toolchains back so a symlinked home never masks its target's binds.
   for (const home of maskedHomes) argv.push("--tmpfs", home);
   for (const home of maskedHomes) {
-    for (const rel of TOOLCHAIN_HOME_DIRS) argv.push("--ro-bind-try", join(home, rel), join(home, rel));
+    // Always join with POSIX separators: this argv targets Linux bubblewrap even when unit-tested on Windows.
+    for (const rel of TOOLCHAIN_HOME_DIRS) argv.push("--ro-bind-try", posix.join(home, rel), posix.join(home, rel));
   }
   for (const dir of [...new Set(params.writable)]) argv.push("--bind", dir, dir);
   for (const [from, to] of params.binds ?? []) argv.push("--ro-bind", from, to);

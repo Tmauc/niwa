@@ -2,6 +2,7 @@
 // card, so everything it may touch is fixed here and not chosen by the receipt: his own repositories, one new branch
 // under a reserved name, never the default branch, never a second proposal while one is open, never a merge.
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename } from "node:path";
 import { isSafePackageName, isTestCommand, type BumpReceipt } from "./bump";
 import { isValidRepo, loadConfig, type Lang } from "./config";
@@ -212,15 +213,20 @@ export function describe(r: BumpReceipt, isPublic: boolean, lang: Lang = "en"): 
   return { title, body };
 }
 
-export async function propose(receiptFile: string, env: Env): Promise<{ url: string; branch: string }> {
+export async function propose(
+  receiptFile: string,
+  env: Env,
+  { exec = execute }: { exec?: typeof execute } = {},
+): Promise<{ url: string; branch: string }> {
   const { config } = loadConfig(env);
   const r = validateReceipt(JSON.parse(readFileSync(receiptFile, "utf8")));
   // The owner's own login on github.com only: never the bot token, enterprise host/token or inherited git vars.
-  const own: Env = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(?:GH_TOKEN|GITHUB_TOKEN|GH_HOST|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GH_REPO|GIT_)/.test(k)));
+  // Case-insensitive so lowercase variants on Windows cannot slip through.
+  const own: Env = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(?:GH_TOKEN|GITHUB_TOKEN|GH_HOST|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GH_REPO|GIT_)/i.test(k)));
   const gitEnv = safeGitEnv(env);
-  const git = (args: string[]) => execute(["git", "--no-replace-objects", ...SAFE_GIT, ...args], r.worktree!, gitEnv, 60_000);
+  const git = (args: string[]) => exec(["git", "--no-replace-objects", ...SAFE_GIT, ...args], r.worktree!, gitEnv, 60_000);
   const gh = async (...args: string[]) => {
-    const x = await execute(["gh", ...args], "/", own, 60_000);
+    const x = await exec(["gh", ...args], tmpdir(), own, 60_000);
     if (x.code !== 0) throw new Error(`gh ${args[0]} failed: ${redact(x.stderr || x.stdout).trim().slice(-300)}`);
     return x.stdout.trim();
   };
@@ -253,6 +259,6 @@ export async function propose(receiptFile: string, env: Env): Promise<{ url: str
   if (same) throw new Error(`a security proposal is already open: ${same.url}`);
   if (await gh("api", `repos/${full}/commits/${encodeURIComponent(target)}`, "--jq", ".sha") !== r.base) throw new Error(`${target} moved since the proof; run bump again`);
   const { title, body } = describe(r, info.visibility !== "PRIVATE", config.lang);
-  await pushClean(r.worktree!, r.commit!, branch, `https://github.com/${full}.git`, env, `refs/heads/${r.branch}`);
+  await pushClean(r.worktree!, r.commit!, branch, `https://github.com/${full}.git`, env, `refs/heads/${r.branch}`, exec);
   return { url: await gh("pr", "create", "--draft", "-R", full, "--head", branch, "--base", target, "--title", title, "--body", body), branch };
 }

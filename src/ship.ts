@@ -139,14 +139,27 @@ export interface Shipped { branch: string; sha: string; pr: string | null; compa
  * been written by a worker: pushurl, insteadOf, sshCommand, proxies, credential helpers and hooks there never matter.
  * The owner's global configuration is not read either; over https his login comes from gh, as for the pull request.
  */
-export async function pushClean(worktree: string, sha: string, branch: string, url: string, env: Env, ref = "HEAD"): Promise<void> {
+export async function pushClean(
+  worktree: string,
+  sha: string,
+  branch: string,
+  url: string,
+  env: Env,
+  ref = "HEAD",
+  exec: typeof execute = execute,
+): Promise<void> {
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("invalid commit SHA; nothing pushed");
   if (!branch || branch.startsWith("-") || branch.startsWith("refs/") || /[\s\0:+*?\[\\^~]|\.\.|@\{/.test(branch)) throw new Error("invalid branch name; nothing pushed");
   if (!ref || ref.startsWith("-") || ref.startsWith("+") || /[\s\0:]/.test(ref)) throw new Error("invalid ref; nothing pushed");
   const dir = mkdtempSync(join(tmpdir(), "teire-push-"));
-  const { GH_TOKEN: _a, GITHUB_TOKEN: _b, GIT_SSH: _c, GIT_SSH_COMMAND: _d, ...rest } = env;
+  const rest: Env = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(?:GH_TOKEN|GITHUB_TOKEN|GIT_SSH|GIT_SSH_COMMAND)$/i.test(k)));
   const gitEnv: Env = { ...safeGitEnv(rest), ...(rest.XDG_CONFIG_HOME ? { XDG_CONFIG_HOME: rest.XDG_CONFIG_HOME } : {}) };
-  const git = (...args: string[]) => sh(["git", "--no-replace-objects", ...SAFE_GIT, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "-C", dir, ...args], dir, gitEnv);
+  const git = async (...args: string[]) => {
+    const argv = ["git", "--no-replace-objects", ...SAFE_GIT, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "-C", dir, ...args];
+    const r = await exec(argv, dir, gitEnv, 120_000);
+    if (r.code !== 0) throw new Error(`${argv.slice(0, 3).join(" ")} failed: ${(r.stderr || r.stdout).trim().slice(-300)}`);
+    return r.stdout.trim();
+  };
   try {
     await git("init", "--quiet", "--bare");
     await git("check-ref-format", "--branch", branch);
