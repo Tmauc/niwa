@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { DEFAULTS, type WinStatus, allows, check, openWinListeners, parseWinStatus, windowsFindings } from "../kata/K005-os-baseline/check";
 import { listRuns, loadRun, saveRun } from "../src/history";
 import { normalizeRemote, repoIdentity } from "../src/identity";
-import { NO_HOOKS, envVar, git as kitGit, readJson, which } from "../src/kit";
-import { repo, tempDir } from "./helpers";
+import { NO_HOOKS, envVar, git as kitGit, powershell, readJson, which, within } from "../src/kit";
+import { repo, tempDir, tree } from "./helpers";
 
 const WINDOWS = process.platform === "win32";
 
@@ -21,6 +21,14 @@ describe("environment variables", () => {
   test("elsewhere names are case-sensitive", () => {
     expect(envVar({ Path: "/bin" }, "PATH", "linux")).toBeUndefined();
     expect(envVar({ PATH: "/bin" }, "PATH", "darwin")).toBe("/bin");
+  });
+
+  test("within compares case-insensitively with / or \\ on Windows, strictly elsewhere", () => {
+    expect(within("c:\\users\\runneradmin\\app", "C:\\Users\\runneradmin", "win32")).toBe(true);
+    expect(within("C:/Users/runneradmin/app", "C:\\Users\\runneradmin\\", "win32")).toBe(true);
+    expect(within("C:\\Users\\runneradmin2", "C:\\Users\\runneradmin", "win32")).toBe(false);
+    expect(within("/home/Me/app", "/home/me", "linux")).toBe(false);
+    expect(within("/private/var/folders/x", "/private/var", "darwin")).toBe(true);
   });
 
   test.if(WINDOWS)("which and the hardened git work with the environment as Windows gives it (Path, not PATH)", () => {
@@ -144,10 +152,16 @@ describe("K005 on Windows", () => {
   });
 
   test("the script output: one object or a list, a failed part null; anything else throws", () => {
-    const one = parseWinStatus('{"bitlocker":8,"defender":null,"firewall":{"name":"Public","enabled":"True"},"listeners":{"address":"::","port":22,"process":"sshd"}}');
+    const one = parseWinStatus(JSON.parse('{"bitlocker":8,"defender":null,"firewall":{"name":"Public","enabled":"True"},"listeners":{"address":"::","port":22,"process":"sshd"}}'));
     expect(one).toEqual({ bitlocker: 8, defender: null, firewall: [{ name: "Public", enabled: "True" }], listeners: [{ address: "::", port: 22, process: "sshd" }] });
-    expect(parseWinStatus('{"bitlocker":null,"defender":null,"firewall":null,"listeners":null}').listeners).toBeNull();
-    expect(() => parseWinStatus("not json")).toThrow();
+    expect(parseWinStatus(JSON.parse('{"bitlocker":null,"defender":null,"firewall":null,"listeners":null}')).listeners).toBeNull();
+  });
+
+  test.skipIf(WINDOWS)("Windows PowerShell failing or printing anything but JSON is an error, never a silent pass", () => {
+    const fake = (body: string) => ({ PATH: tree(tempDir(), { powershell: `#!/bin/sh\n${body}\n` }) });
+    expect(powershell("", fake("echo '{\"a\":1}'"))).toEqual({ a: 1 });
+    expect(() => powershell("", fake("echo not json"))).toThrow(/unreadable output.*not json/);
+    expect(() => powershell("", fake("echo 'token=s3cr3tvalue' >&2; exit 3"))).toThrow(/exit 3.*token=\*\*\*/);
   });
 
   test("without Windows PowerShell: skipped, never an error", () => {

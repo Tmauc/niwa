@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULTS, check } from "../kata/K001-install-hardening/check";
+import { DEFAULTS, check, isComposeFile, isPinnedImage, resolveImageRef } from "../kata/K001-install-hardening/check";
 import { tempDir, tree } from "./helpers";
 
 const rules = (root: string) => new Set(check(root).map((f) => f.rule));
@@ -29,7 +30,7 @@ describe("K001 pnpm profile (bare and hardened repos)", () => {
       ".nvmrc": "26.13.1\n",
       "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
       "pnpm-workspace.yaml":
-        "minimumReleaseAge: 10080  # 7 days\nminimumReleaseAgeStrict: true\nblockExoticSubdeps: true\ntrustPolicy: no-downgrade\nstrictDepBuilds: true\nallowBuilds:\n  sharp: true\n",
+        "minimumReleaseAge: 10080  # 7 days\nminimumReleaseAgeStrict: true\nminimumReleaseAgeIgnoreMissingTime: false\nblockExoticSubdeps: true\ntrustPolicy: no-downgrade\nstrictDepBuilds: true\nallowBuilds:\n  sharp: true\n",
       ".github/workflows/ci.yml": `${PINNED_CI}  - run: pnpm install --frozen-lockfile\n`,
       ".github/dependabot.yml":
         "version: 2\nupdates:\n  - package-ecosystem: npm\n    cooldown:\n      default-days: 7\n  - package-ecosystem: github-actions\n    cooldown:\n      default-days: 7\n",
@@ -104,7 +105,7 @@ describe("K001 Bun profile", () => {
     const ids = (rule: string) => found.filter((f) => f.rule === rule).map((f) => f.id);
     expect(ids("CI-PIN")).toEqual(["actions/checkout@v4", "actions/setup-node@v4", "actions/checkout@v4#2"]); // file order
     expect(ids("CI-NPM")).toEqual([undefined, "#2"]);
-    expect(ids("JS-POLICY")).toEqual(["minimumReleaseAgeStrict", "blockExoticSubdeps", "trustPolicy", "strictDepBuilds"].sort());
+    expect(ids("JS-POLICY")).toEqual(["minimumReleaseAgeStrict", "minimumReleaseAgeIgnoreMissingTime", "blockExoticSubdeps", "trustPolicy", "strictDepBuilds"].sort());
     const keys = found.map((f) => [f.rule, f.path, f.id].join("|"));
     expect(new Set(keys).size).toBe(keys.length);
   });
@@ -171,5 +172,158 @@ describe("K001 edge cases", () => {
     });
     expect(check(root).map((f) => `${f.rule} ${f.id}`)).toEqual(["DEPS-BOT docker"]);
     expect(check(root, { ...DEFAULTS, checks: ["ci", "dependabot"] })).toEqual([]);
+  });
+});
+
+describe("K001 Docker Compose", () => {
+  test("recognises compose file names and variants, skips non-compose and workflow files", () => {
+    for (const ok of ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", "docker-compose.prod.yml", "compose.override.yaml", "infra/docker-compose.staging.yaml"]) {
+      expect(isComposeFile(ok)).toBe(true);
+    }
+    for (const no of ["Dockerfile", "decompose.yml", "my-compose.yml", "compose.yaml.bak", ".github/workflows/compose.yml", ".github/dependabot.yml"]) {
+      expect(isComposeFile(no)).toBe(false);
+    }
+  });
+
+  test("resolves variable defaults and leaves bare/required vars unjudged", () => {
+    expect(resolveImageRef("${IMG:-nginx:1.25.3}")).toBe("nginx:1.25.3");
+    expect(resolveImageRef("${IMG-nginx:latest}")).toBe("nginx:latest");
+    expect(resolveImageRef("ghcr.io/org/app:${TAG:-1.2.3}")).toBe("ghcr.io/org/app:1.2.3");
+    expect(resolveImageRef("${A:-${B:-redis:7.2.4}}")).toBe("redis:7.2.4");
+    expect(resolveImageRef("${IMG}")).toBeUndefined();
+    expect(resolveImageRef("$IMG")).toBeUndefined();
+    expect(resolveImageRef("${IMG:?missing}")).toBeUndefined();
+    expect(resolveImageRef("${IMG:+alt}")).toBeUndefined();
+    expect(resolveImageRef("${IMG:-}")).toBeUndefined();
+    expect(resolveImageRef("ghcr.io/org/app:${TAG}")).toBeUndefined();
+    expect(resolveImageRef("   ")).toBeUndefined();
+    expect(isPinnedImage("localhost:5000/app:1.2.3")).toBe(true);
+    expect(isPinnedImage("localhost:5000/app")).toBe(false);
+    expect(isPinnedImage("nginx@sha256:" + "a".repeat(64))).toBe(true);
+  });
+
+  test("reports unpinned images across Compose variants with shared severity and rules", () => {
+    const root = tree(tempDir(), {
+      "compose.yaml": [
+        "services:",
+        "  web:",
+        "    image: nginx:latest",
+        "  db:",
+        "    image: postgres:16",
+        "  cache:",
+        "    image: redis:7.2.4-alpine",
+        "  digested:",
+        `    image: ghcr.io/acme/worker@sha256:${"b".repeat(64)}`,
+        "  built:",
+        "    build: .",
+        "    image: acme/app:latest",
+        "  built-obj:",
+        "    build:",
+        "      context: ./api",
+        "    image: acme/api:latest",
+        "  built-false:",
+        "    build: false",
+        "    image: busybox",
+        "  var-pinned:",
+        "    image: ${WEB_IMG:-nginx:1.25.3}",
+        "  var-latest:",
+        "    image: ${BAD_IMG:-caddy:latest}",
+        "  var-only:",
+        "    image: ${DYNAMIC_IMG}",
+        "  bare-var:",
+        "    image: $OTHER_IMG",
+        "  reg-port-pinned:",
+        "    image: localhost:5000/svc:2.3.4",
+        "  reg-port-unpinned:",
+        "    image: localhost:5000/svc",
+        "",
+      ].join("\n"),
+      "docker-compose.prod.yml": "services:\n  proxy:\n    image: traefik # comment\n    # image: ignored:latest\n",
+      "compose.override.yaml": 'services: { sidecar: { image: "envoyproxy/envoy:latest" }, dev: { image: "dev:latest", build: ./dev } }\n',
+    });
+    const found = check(root).filter((f) => f.rule === "DOCKER-PIN");
+    expect(found.map((f) => `${f.path}:${f.line} ${f.severity} ${f.id}`)).toEqual([
+      "compose.override.yaml:1 low envoyproxy/envoy:latest",
+      "compose.yaml:3 low nginx:latest",
+      "compose.yaml:5 low postgres:16",
+      "compose.yaml:19 low busybox",
+      "compose.yaml:23 low caddy:latest",
+      "compose.yaml:31 low localhost:5000/svc",
+      "docker-compose.prod.yml:3 low traefik",
+    ]);
+  });
+
+  test("handles anchors, merges, multi-document YAML, comments and Dockerfile var defaults", () => {
+    const root = tree(tempDir(), {
+      Dockerfile: "FROM ${BASE}\nFROM ${PINNED:-node:20.11.0}\nFROM ${BAD:-node:latest}\n",
+      "docker-compose.yml": [
+        "x-base: &base",
+        "  image: alpine:latest",
+        "x-built: &built",
+        "  build: .",
+        "services:",
+        "  a:",
+        "    <<: *base",
+        "  b:",
+        "    <<: *built",
+        "    image: local/dev:latest",
+        "---",
+        "services:",
+        "  c:",
+        "    image: 'mongo:latest'",
+        "  d:",
+        "    image: 'mongo:7.0.12'",
+        "",
+      ].join("\n"),
+    });
+    const found = check(root).filter((f) => f.rule === "DOCKER-PIN");
+    expect(found.map((f) => `${f.path} ${f.id}`)).toEqual([
+      "docker-compose.yml alpine:latest",
+      "docker-compose.yml mongo:latest",
+      "Dockerfile node:latest",
+    ]);
+  });
+
+  test("Dependabot: docker-compose required only when a Compose file pulls an image", () => {
+    const base = {
+      ".github/workflows/ci.yml": PINNED_CI,
+      ".github/dependabot.yml": "version: 2\nupdates:\n  - package-ecosystem: github-actions\n    cooldown:\n      default-days: 7\n",
+    };
+    const buildOnly = tree(tempDir(), { ...base, "compose.yml": "services:\n  app:\n    build: .\n    image: app:latest\n" });
+    expect(check(buildOnly)).toEqual([]);
+
+    const pullsPinned = tree(tempDir(), { ...base, "compose.yml": "services:\n  db:\n    image: postgres:16.2\n" });
+    expect(check(pullsPinned).map((f) => `${f.rule} ${f.id}`)).toEqual(["DEPS-BOT docker-compose"]);
+    expect(check(pullsPinned, { ...DEFAULTS, checks: ["ci", "dependabot"] })).toEqual([]);
+
+    const both = tree(tempDir(), {
+      ...base,
+      Dockerfile: "FROM node:24.1.0\n",
+      "infra/compose.yml": "services:\n  db:\n    image: postgres:16.2\n",
+    });
+    expect(check(both).map((f) => `${f.rule} ${f.id}`)).toEqual(["DEPS-BOT docker", "DEPS-BOT docker-compose"]);
+  });
+
+  test("hostile Compose inputs do not crash or leak control characters", () => {
+    const root = tree(tempDir(), {
+      "compose.yaml": 'services:\n  bad:\n    image: "evil\\u001b[31m\\u202e:latest"\n',
+      "docker-compose.deep.yml": "{a:".repeat(5000) + "1" + "}".repeat(5000),
+      "docker-compose.cycle.yml": "a: &a\n  b: *a\n",
+      "docker-compose.bad.yml": "services:\n  web: [unclosed\n",
+    });
+    const big = join(root, "docker-compose.huge.yml");
+    writeFileSync(big, "");
+    truncateSync(big, 2 * 1024 * 1024);
+    const outside = join(tempDir(), "secret.yml");
+    writeFileSync(outside, "services:\n  leaked:\n    image: leaked:latest\n");
+    symlinkSync(outside, join(root, "docker-compose.link.yml"));
+
+    const found = check(root);
+    const all = JSON.stringify(found);
+    expect(all).not.toContain("leaked:latest");
+    expect(all).not.toContain("\\u001b");
+    expect(all).not.toContain("\\u202e");
+    expect(found.filter((f) => f.rule === "DOCKER-PIN")).toHaveLength(1);
+    expect(found[0]?.path).toBe("compose.yaml");
   });
 });

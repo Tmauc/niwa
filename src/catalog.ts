@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type Scope = "repo" | "machine";
+export type ApplyMode = "write" | "commands";
 
 export interface Kata {
   id: string;
@@ -11,6 +12,8 @@ export interface Kata {
   dir: string;
   check: string;
   apply?: string;
+  /** "commands" for display-only apply scripts that refuse --write (K005). */
+  applyMode?: ApplyMode;
   /** Parameters and their default values, from kata.json. */
   params: Record<string, unknown>;
   /** The check reads files under the `roots` (K011): they are then part of what it verifies. */
@@ -23,6 +26,7 @@ interface KataManifest {
   scope: Scope | Scope[];
   check: string;
   apply?: string;
+  applyMode?: ApplyMode;
   params?: Record<string, unknown>;
   readsRoots?: boolean;
 }

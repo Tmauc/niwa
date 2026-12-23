@@ -1,27 +1,30 @@
 import { describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { DEFAULTS, check } from "../kata/K003-local-secrets/check";
-import { git, repo, tempDir, tree } from "./helpers";
+import { applyIgnores } from "../src/config";
+import { interpret } from "../src/run";
+import { WINDOWS, cli, git, repo, tempDir, tree } from "./helpers";
 
 /** A folder of fake commands, as the only PATH. */
 const bin = (scripts: Record<string, string>) => tree(tempDir(), Object.fromEntries(Object.entries(scripts).map(([name, body]) => [name, `#!/bin/sh\n${body}\n`])));
+/** The fake commands are shell scripts, which Windows does not start. */
+const withFakes = test.skipIf(WINDOWS);
 /** Fake commands first, then git (the repo scope lists the files git sees). */
 const withGit = (dir: string) => [dir, dirname(Bun.which("git")!)].join(delimiter);
-const GITLEAKS = `while [ $# -gt 0 ]; do [ "$1" = "--report-path" ] && out=$2; shift; done
-printf '[{"RuleID":"generic-api-key","Description":"Generic API Key","File":"config/app.js","StartLine":3,"Fingerprint":"config/app.js:generic-api-key:3","Secret":"REDACTED"}]' > "$out"`;
+const GITLEAKS = `printf '[{"RuleID":"generic-api-key","Description":"Generic API Key","File":"config/app.js","StartLine":3,"Fingerprint":"config/app.js:generic-api-key:3","Secret":"REDACTED"}]'`;
 
 describe("K003 repo scope (gitleaks)", () => {
   test("gitleaks absent: skip, never an error", () => {
     expect(check(tempDir(), "repo", DEFAULTS, { PATH: bin({}) })).toMatchObject({ skip: expect.stringContaining("gitleaks missing") });
   });
 
-  test("each leak gitleaks reports is a SECRET finding", () => {
+  withFakes("each leak gitleaks reports is a SECRET finding", () => {
     const findings = check(repo(), "repo", DEFAULTS, { PATH: withGit(bin({ gitleaks: GITLEAKS })) });
     expect(findings).toMatchObject([{ rule: "SECRET", severity: "high", path: "config/app.js", line: 3, id: "generic-api-key" }]);
     expect(JSON.stringify(findings)).toContain(".gitleaksignore");
-    expect(check(repo(), "repo", DEFAULTS, { PATH: withGit(bin({ gitleaks: 'while [ $# -gt 0 ]; do [ "$1" = "--report-path" ] && out=$2; shift; done\necho "[]" > "$out"' })) })).toEqual([]);
+    expect(check(repo(), "repo", DEFAULTS, { PATH: withGit(bin({ gitleaks: 'echo "[]"' })) })).toEqual([]);
   });
 
   // A token built at run time, so that no secret-looking string sits in this file.
@@ -42,7 +45,77 @@ describe("K003 repo scope (gitleaks)", () => {
     expect(check(dir, "repo", DEFAULTS, { PATH: process.env.PATH })).toEqual([]);
   });
 
-  test("gitleaks failing is an error", () => {
+  test.skipIf(!Bun.which("gitleaks"))("an ignored false positive does not hide a new secret of the same rule in the same file", () => {
+    const line = (secret: string) => `const key = "${secret}";\n`;
+    const [old, fresh] = [token(), token()];
+    const dir = repo({ "deploy.ts": line(old) }, "https://github.com/acme/app.git");
+    const state = tempDir();
+    const run = (ignore: object[]) => {
+      const config = join(tree(tempDir(), { "c.json": JSON.stringify({ stateDir: state, ignore }) }), "c.json");
+      const { out } = cli(["check", "K003", "--repo", dir, "--config", config, "--json", "--save"], dir);
+      expect(out).not.toContain(old);
+      expect(out).not.toContain(fresh);
+      return JSON.parse(out).find((r: { scope?: string }) => r.scope === "repo") as { findings: { key: string; line: number; fingerprint: string }[]; ignored?: unknown[] };
+    };
+    const [found] = run([]).findings;
+    // The key is the one of before fingerprints: history and diffs go on.
+    expect(found?.key).toBe("github.com/acme/app|K003|SECRET|deploy.ts|github-pat");
+    expect(found?.fingerprint).toMatch(/^[0-9a-f]{6}$/);
+    const ignore = [{ kata: "K003", path: "deploy.ts", fingerprint: found!.fingerprint, reason: "test token" }];
+    expect(run(ignore)).toMatchObject({ findings: [], ignored: [{ line: 1 }] });
+    // Added above (it takes the first id), added below, or put in its place: reported each time.
+    for (const [text, at, ignored] of [[line(fresh) + line(old), 1, 1], [line(old) + line(fresh), 2, 1], [line(fresh), 1, undefined]] as const) {
+      tree(dir, { "deploy.ts": text });
+      const now = run(ignore);
+      expect(now.findings.map((f) => f.line)).toEqual([at]);
+      expect(now.ignored?.length).toBe(ignored);
+      expect(cli(["report"], dir, { XDG_STATE_HOME: dirname(state) }).out).not.toContain(fresh);
+    }
+    // By id alone, the ignore does not claim to know which secret it is about.
+    expect(run([{ kata: "K003", path: "deploy.ts", id: "github-pat", reason: "r" }]).findings).toHaveLength(1);
+  }, 30_000);
+
+  withFakes("gitleaks reports only through its captured stdout and invalid reports fail closed", () => {
+    const capture = (body: string) => check(repo(), "repo", DEFAULTS, { PATH: withGit(bin({ gitleaks: `
+      while [ $# -gt 0 ]; do [ "$1" = "--report-path" ] && out=$2; shift; done
+      [ "$out" = "-" ] || exit 2
+      ${body}` })) });
+    expect(capture("echo '[]'")).toEqual([]);
+    expect(() => capture("echo '[null]'")).toThrow("unexpected report");
+    expect(() => capture("echo BAD-DATA >&2; echo BAD-DATA")).toThrow("unreadable JSON report");
+    expect(() => capture("true")).toThrow("empty report");
+  });
+
+  withFakes("a secret repeated in report metadata never reaches output or saved history", () => {
+    const secret = randomBytes(18).toString("hex");
+    const leak = { RuleID: "example", File: `notes/${secret}`, Description: secret, Fingerprint: `notes/${secret}:example:1`, Secret: secret };
+    const dir = repo({ "app.ts": "example" });
+    const stateDir = tempDir();
+    const config = join(tree(tempDir(), { "c.json": JSON.stringify({ stateDir }) }), "c.json");
+    for (const [body, code] of [[`echo '[${JSON.stringify(leak)}]'`, 1], [`echo ${secret}; echo ${secret} >&2; exit 2`, 3]] as const) {
+      const path = bin({ gitleaks: body });
+      const run = cli(["check", "K003", "--repo", dir, "--config", config, "--json", "--save"], dir, { PATH: withGit(path) });
+      expect(run.code).toBe(code);
+      expect(run.out + run.err).not.toContain(secret);
+      for (const file of readdirSync(join(stateDir, "runs"))) expect(readFileSync(join(stateDir, "runs", file), "utf8")).not.toContain(secret);
+    }
+  });
+
+  withFakes("id-only ignores cannot hide the 101st distinct secret", () => {
+    const leaks = Array.from({ length: 101 }, (_, i) => ({ RuleID: "example", File: `file-${i}`, Secret: `synthetic-${i}` }));
+    const script = bin({ gitleaks: `echo '${JSON.stringify(leaks)}'` });
+    const output = check(repo(), "repo", DEFAULTS, { PATH: withGit(script) });
+    if (!Array.isArray(output)) throw new Error("expected findings");
+    expect(output).toHaveLength(101);
+    expect(output.filter((f) => f.fingerprint)).toHaveLength(100);
+    expect(JSON.stringify(output)).not.toContain("synthetic-");
+    const result = interpret("K003", "repo", "id", 0, JSON.stringify(output), "");
+    const ignore = { kata: "K003", reason: "example" };
+    expect(applyIgnores(result, [{ ...ignore, id: "example" }]).findings).toHaveLength(101);
+    expect(applyIgnores(result, [{ ...ignore, path: "file-100" }]).findings).toHaveLength(100);
+  }, 30_000);
+
+  withFakes("gitleaks failing is an error", () => {
     expect(() => check(repo(), "repo", DEFAULTS, { PATH: withGit(bin({ gitleaks: "exit 2" })) })).toThrow("gitleaks failed");
   });
 });
@@ -51,7 +124,7 @@ describe("K003 machine scope (production contexts)", () => {
   const machine = (env: Record<string, string>, files: Record<string, string> = {}, params = DEFAULTS) => check(tree(tempDir(), files), "machine", params, env);
   const ids = (out: ReturnType<typeof check>) => (Array.isArray(out) ? out.map((f) => `${f.rule} ${f.id}`) : out);
 
-  test("KUBE-PROD: the current kubectl context, as a whole word", () => {
+  withFakes("KUBE-PROD: the current kubectl context, as a whole word", () => {
     expect(ids(machine({ PATH: bin({ kubectl: "echo eu-prod-1" }) }))).toEqual(["KUBE-PROD kubectl"]);
     expect(ids(machine({ PATH: bin({ kubectl: "echo preprod" }) }))).toEqual([]);
     expect(ids(machine({ PATH: bin({ kubectl: "echo error: current-context is not set >&2; exit 1" }) }))).toEqual([]);
@@ -69,7 +142,7 @@ describe("K003 machine scope (production contexts)", () => {
     expect(ids(machine({ PATH: bin({}) }, { ".aws/config": "[default]\nsso_account_name = acme-prod\n[profile dev]\nregion = x\n" }))).toEqual(["AWS-PROD aws"]);
   });
 
-  test("custom patterns; nothing configured is a skip; empty patterns are an error", () => {
+  withFakes("custom patterns; nothing configured is a skip; empty patterns are an error", () => {
     expect(ids(machine({ PATH: bin({ kubectl: "echo shop-live" }) }, {}, { productionPatterns: ["live"] }))).toEqual(["KUBE-PROD kubectl"]);
     expect(machine({ PATH: bin({}) })).toMatchObject({ skip: expect.any(String) });
     expect(() => machine({ PATH: bin({}) }, {}, { productionPatterns: [] })).toThrow("productionPatterns");
@@ -84,7 +157,7 @@ describe("K003 machine scope (production contexts)", () => {
 describe("K003 edge cases", () => {
   const machine = (env: Record<string, string>, files: Record<string, string> = {}) => check(tree(tempDir(), files), "machine", DEFAULTS, { PATH: bin({}), ...env });
   const ids = (out: ReturnType<typeof check>) => (Array.isArray(out) ? out.map((f) => `${f.rule} ${f.id}`) : out);
-  const reportWith = (body: string) => bin({ gitleaks: `while [ $# -gt 0 ]; do [ "$1" = "--report-path" ] && out=$2; shift; done\n${body}` });
+  const reportWith = (body: string) => bin({ gitleaks: body });
 
   test("AWS_PROFILE names a profile whose section points to production", () => {
     const aws = { ".aws/config": "[default]\nrole_arn = arn:aws:iam::123:role/prod-admin\n[profile work]\nsso_account_name = acme-production\n[profile dev]\nregion = eu-west-1\n" };
@@ -93,26 +166,25 @@ describe("K003 edge cases", () => {
     expect(ids(machine({ AWS_PROFILE: "dev" }, aws))).toEqual([]);
   });
 
-  test("CLOUDSDK_CORE_PROJECT without gcloud folder; prod01 and eu-prod1", () => {
+  withFakes("CLOUDSDK_CORE_PROJECT without gcloud folder; prod01 and eu-prod1", () => {
     expect(ids(machine({ CLOUDSDK_CORE_PROJECT: "acme-prod" }))).toEqual(["GCLOUD-PROD gcloud"]);
     expect(ids(machine({ PATH: bin({ kubectl: "echo eu-prod1" }) }))).toEqual(["KUBE-PROD kubectl"]);
     expect(ids(machine({ PATH: bin({ kubectl: "echo prod01" }) }))).toEqual(["KUBE-PROD kubectl"]);
     expect(ids(machine({ PATH: bin({ kubectl: "echo products" }) }))).toEqual([]);
   });
 
-  test("a gitleaks report of null, empty or missing is no leak; a broken one is an error", () => {
-    for (const body of ['echo null > "$out"', ': > "$out"', "true"]) expect(check(repo(), "repo", DEFAULTS, { PATH: withGit(reportWith(body)) })).toEqual([]);
-    expect(() => check(repo(), "repo", DEFAULTS, { PATH: withGit(reportWith('echo "{" > "$out"')) })).toThrow("unreadable JSON report");
+  withFakes("a null Go slice is no leak and a broken report is an error", () => {
+    expect(check(repo(), "repo", DEFAULTS, { PATH: withGit(reportWith("echo null")) })).toEqual([]);
+    expect(() => check(repo(), "repo", DEFAULTS, { PATH: withGit(reportWith('echo "{"')) })).toThrow("unreadable JSON report");
   });
 });
 
 describe("K003: a hostile index or working tree", () => {
   // A fake gitleaks reporting every file of the tree it is run on: what visibleTree linked.
-  const LISTING = `while [ $# -gt 0 ]; do [ "$1" = "--report-path" ] && out=$2; shift; done
-printf '[' > "$out"; sep=''; for f in $(/usr/bin/find . -type f | /usr/bin/sort); do printf '%s{"RuleID":"seen","File":"%s","StartLine":1}' "$sep" "$f" >> "$out"; sep=','; done; printf ']' >> "$out"`;
+  const LISTING = `printf '['; sep=''; for f in $(/usr/bin/find . -type f | /usr/bin/sort); do printf '%s{"RuleID":"seen","File":"%s","StartLine":1}' "$sep" "$f"; sep=','; done; printf ']'`;
   const seen = (dir: string, path = withGit(bin({ gitleaks: LISTING }))) => (check(dir, "repo", DEFAULTS, { PATH: path }) as { path: string }[]).map((f) => f.path);
 
-  test("a .git/index path with .. neither reads outside the repository nor writes outside the temporary folder", () => {
+  withFakes("a .git/index path with .. neither reads outside the repository nor writes outside the temporary folder", () => {
     const d = tempDir();
     const r2 = repo({ "aaaaa/victim.txt": "inside\n", "ok.txt": "ok\n" }, undefined, join(d, "a", "b", "r2"));
     // Same length (16 bytes), then the trailing SHA-1 recomputed: git ls-files accepts the index.
@@ -133,7 +205,7 @@ printf '[' > "$out"; sep=''; for f in $(/usr/bin/find . -type f | /usr/bin/sort)
     expect(readFileSync(join(d, "a", "victim.txt"), "utf8")).toBe("ATTACKER-OVERWRITE\n");
   });
 
-  test("a tracked folder replaced by a link to the outside is not read, at any depth", () => {
+  withFakes("a tracked folder replaced by a link to the outside is not read, at any depth", () => {
     const outside = tree(tempDir(), { "secret.ts": "outside\n", "b/c.ts": "outside\n" });
     const r1 = repo({ "sub/secret.ts": "inside\n", "a/b/c.ts": "inside\n", "kept.ts": "x\n" });
     for (const dir of ["sub", "a"]) rmSync(join(r1, dir), { recursive: true });
@@ -142,7 +214,7 @@ printf '[' > "$out"; sep=''; for f in $(/usr/bin/find . -type f | /usr/bin/sort)
     expect(seen(r1)).toEqual(["kept.ts"]);
   });
 
-  test("two index entries differing in case (Foo.ts 0444, foo.ts) are no crash; a FIFO is not read", () => {
+  withFakes("two index entries differing in case (Foo.ts 0444, foo.ts) are no crash; a FIFO is not read", () => {
     const rb = repo({ "Foo.ts": "x\n" });
     chmodSync(join(rb, "Foo.ts"), 0o444);
     git(rb, "update-index", "--add", "--cacheinfo", `100644,${git(rb, "hash-object", "Foo.ts")},foo.ts`);

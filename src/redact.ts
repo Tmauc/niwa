@@ -42,8 +42,18 @@ export const redact = (s: string) =>
     // as is): an unbounded [\w.-]* before it was replayed at every word boundary (quadratic).
     .replace(new RegExp(`(--?[\\w-]{0,64}?(?:${NAMES})[\\w-]{0,64})(=|\\s+)${VALUE}`, "gi"), "$1$2***")
     .replace(new RegExp(`((?:${NAMES}|[_-]key|credentials?)[\\w.-]{0,64}\\\\?["']?\\s{0,10}[=:]\\s{0,10})${VALUE}`, "gi"), "$1***")
+    // curl -u name:password: the name is kept, it says whose secret it is. Only after curl: -u means something else to docker, git or sort.
+    .replace(new RegExp(`(\\bcurl\\s(?:[^|;&\\n]{0,512}?\\s)?(?:-u|-U|--user|--proxy-user)(?:=|\\s{0,10}))(?:(["'])([^\\s:"']{1,128}):(?:(?!\\2)[\\s\\S])*(?:\\2|$)|([^\\s:"']{1,128}):${VALUE})`, "g"),
+      (_, head: string, quote?: string, quoted?: string, bare?: string) => `${head}${quote ?? ""}${quoted ?? bare}:***${quote ?? ""}`)
+    .replace(/([?&](?:key|sig|signature|auth|code|sas)=)[^&\s"'#]+/gi, "$1***")
     .replace(/\b(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|npm_|sk-|xox[abpr]-|AKIA|AIza)[\w-]+/g, "$1***")
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "eyJ***");
+
+/** ANSI sequences removed, then control, bidi, tag and variation-selector-supplement characters replaced by spaces (newlines and tabs too). */
+export const inert = (s: string) =>
+  s
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b./g, "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu, " ");
 
 /**
  * ANSI sequences and control, bidi or tag and variation-selector-supplement characters removed (newlines become spaces), whitespace
@@ -51,12 +61,7 @@ export const redact = (s: string) =>
  * characters. Idempotent, so the runner may clean again what a kata cleaned.
  */
 export function clean(s: string, max = 500): string {
-  const flat = redact(
-    s
-      .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b./g, "")
-      .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu, " ")
-      .replace(/\s+/g, " "),
-  ).trim();
+  const flat = redact(inert(s).replace(/\s+/g, " ")).trim();
   if (flat.length <= max) return flat;
   // A cut may open a value again (`token=**…`, `"Bear…`): masked once more (redact is idempotent, so the
   // result is stable), and cut shorter when that made it longer.

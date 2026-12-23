@@ -1,0 +1,18 @@
+{
+  "id": "K019",
+  "title": "GitHub repository settings: branch protection, Actions permissions, security features, deploy keys, webhooks, outside collaborators (facts from ido)",
+  "scope": "machine",
+  "check": "check.ts",
+  "params": {
+    "factsFile": "",
+    "maxAgeHours": 48,
+    "recentPushDays": 180,
+    "oldDeployKeyDays": 365
+  },
+  "paramsDoc": {
+    "factsFile": "facts file written by ido (with githubSettings from ido collect --github <owner> --settings), absolute or starting with ~/. Not set: $XDG_STATE_HOME/ido/facts.json (~/.local/state/ido/facts.json)",
+    "maxAgeHours": "githubSettings older than this is an error: it no longer says anything about today",
+    "recentPushDays": "a private or internal repository pushed within this many days is treated as active (medium when default branch is unprotected; low otherwise)",
+    "oldDeployKeyDays": "a write-access deploy key older than this many days is raised from medium to high"
+  }
+}

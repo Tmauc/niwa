@@ -1,0 +1,12 @@
+{
+  "id": "K006",
+  "title": "Toolchains: runtimes past their end of life, shadowed copies, PATH entries others can write, relative PATH entries",
+  "scope": "machine",
+  "check": "check.ts",
+  "params": {
+    "maxTableAgeDays": 180
+  },
+  "paramsDoc": {
+    "maxTableAgeDays": "age after which the end-of-life table shipped with niwa (eol.json) is reported as too old to be trusted"
+  }
+}

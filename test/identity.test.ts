@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { machineIdentity, normalizeRemote, repoIdentity } from "../src/identity";
 import { tempDir } from "./helpers";
 
@@ -72,7 +73,7 @@ describe("repo identity", () => {
     git(dir, "checkout", "-q", "main");
     git(dir, "merge", "-q", "--allow-unrelated-histories", "-m", "merge", "other");
     const id = repoIdentity(dir);
-    expect(id).toEqual({ id: `local:${old.slice(0, 12)}`, label: `${dir.split("/").pop()} (local · ${old.slice(0, 6)})` });
+    expect(id).toEqual({ id: `local:${old.slice(0, 12)}`, label: `${basename(dir)} (local · ${old.slice(0, 6)})` });
     git(dir, "checkout", "-q", "--orphan", "fresh"); // unborn HEAD: falls back to --all, same oldest root
     expect(repoIdentity(dir)).toEqual(id);
   });
@@ -83,7 +84,7 @@ describe("repo identity", () => {
     commit(source, "2020-01-01T00:00:00Z");
     commit(source, "2021-01-01T00:00:00Z");
     const shallow = join(tempDir(), "shallow");
-    git(source, "clone", "-q", "--depth", "1", `file://${source}`, shallow);
+    git(source, "clone", "-q", "--depth", "1", pathToFileURL(source).href, shallow);
     git(shallow, "remote", "remove", "origin");
     expect(repoIdentity(shallow)).toEqual({ skip: "shallow clone without remote" });
   });

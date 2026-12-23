@@ -4,6 +4,7 @@
   "description": "Checks from the outside a development machine, its coding agents' settings (Claude Code, Codex, Antigravity) and its repositories against a catalogue of practices (kata)",
   "type": "module",
   "private": true,
+  "license": "MIT",
   "packageManager": "bun@1.3.10",
   "bin": {
     "niwa": "./niwa"

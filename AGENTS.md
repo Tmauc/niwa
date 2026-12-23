@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-**niwa** is a zero-runtime-dependency Bun/TypeScript CLI that audits a development machine, coding agent settings (Claude Code, Codex, Antigravity), and git repositories against a catalog of security practices (`kata/`). It is strictly read-only on inspected targets and never trusts files in target repositories.
+**niwa** is a zero-runtime-dependency Bun/TypeScript CLI that audits a development machine, coding agent settings (Claude Code, Codex, Antigravity), and git repositories against a catalog of security practices (`kata/`). It is read-only on inspected targets, except `niwa apply <kata> --write`, asked for explicitly (all writes go through `src/edit.ts`), and never trusts files in target repositories.
 
 ## Local Development & Verification
 

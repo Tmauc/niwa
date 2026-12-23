@@ -1,0 +1,14 @@
+{
+  "id": "K007",
+  "title": "Updates: automatic security updates, pending updates, reboot required, last check too old (Linux, macOS, Windows)",
+  "scope": "machine",
+  "check": "check.ts",
+  "params": {
+    "maxCheckAgeDays": 14,
+    "maxUpdateAgeDays": 45
+  },
+  "paramsDoc": {
+    "maxCheckAgeDays": "days without a successful look for updates before it is reported; on Windows, also the age from which a waiting update is reported while automatic updates work",
+    "maxUpdateAgeDays": "days without any installed update before it is reported, where the system records it (dnf, pacman, Windows)"
+  }
+}

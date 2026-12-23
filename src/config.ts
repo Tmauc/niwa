@@ -11,6 +11,10 @@ export interface Ignore {
   identity?: string;
   rule?: string;
   path?: string;
+  /** Exactly the finding's id. Not enough for a finding that has a fingerprint: see matches. */
+  id?: string;
+  /** Exactly the finding's fingerprint: that content (that secret) and no other. */
+  fingerprint?: string;
   reason: string;
   /** Last day (YYYY-MM-DD, inclusive) the ignore applies. */
   until?: string;
@@ -126,7 +130,7 @@ export function parseConfig(raw: unknown, catalog: Kata[]): Config {
       const where = `ignore[${i}]`;
       if (!isObject(entry)) fail(where, "object expected");
       const e = entry as Record<string, unknown>;
-      onlyKeys(e, ["kata", "identity", "rule", "path", "reason", "until"], where);
+      onlyKeys(e, ["kata", "identity", "rule", "path", "id", "fingerprint", "reason", "until"], where);
       const ignore: Ignore = { kata: kataId(e.kata, `${where}.kata`), reason: text(e.reason, `${where}.reason`) };
       if (e.identity !== undefined) ignore.identity = text(e.identity, `${where}.identity`);
       if (e.rule !== undefined) ignore.rule = text(e.rule, `${where}.rule`);
@@ -136,6 +140,8 @@ export function parseConfig(raw: unknown, catalog: Kata[]): Config {
         if (["", ".", "~"].includes(path)) fail(`${where}.path`, `precise path expected (file or folder), not ${JSON.stringify(e.path)}`);
         ignore.path = path;
       }
+      if (e.id !== undefined) ignore.id = text(e.id, `${where}.id`);
+      if (e.fingerprint !== undefined) ignore.fingerprint = text(e.fingerprint, `${where}.fingerprint`);
       if (e.until !== undefined) {
         if (typeof e.until !== "string" || !validDate(e.until)) fail(`${where}.until`, "date expected as YYYY-MM-DD");
         ignore.until = e.until as string;
@@ -174,12 +180,20 @@ export function today(d = new Date()): string {
 /** Paths compared with / whatever the OS. */
 const slashes = (p: string) => p.replaceAll("\\", "/");
 
+/**
+ * An id names one exact finding, but every gitleaks match of a rule in a file has the same id: when the
+ * finding has a fingerprint, an ignore by id must also give it, else it would cover the next secret too.
+ */
 const matches = (i: Ignore, f: Finding, identity: string | null) => {
   const path = slashes(f.path ?? "");
+  // K003 stops computing fingerprints after its budget, but a rule id still cannot identify a secret.
+  const needsFingerprint = f.fingerprint !== undefined || (i.kata === "K003" && f.rule === "SECRET");
   return (
     (i.identity === undefined || i.identity === identity) &&
     (i.rule === undefined || i.rule === f.rule) &&
-    (i.path === undefined || path === i.path || path.startsWith(`${i.path}/`))
+    (i.path === undefined || path === i.path || path.startsWith(`${i.path}/`)) &&
+    (i.id === undefined || i.id === f.id) &&
+    (i.fingerprint === undefined ? i.id === undefined || !needsFingerprint : i.fingerprint === f.fingerprint)
   );
 };
 

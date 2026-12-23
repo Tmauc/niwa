@@ -1,13 +1,13 @@
 // History of saved runs (niwa check --save) and what changed between two of them (niwa diff, niwa report).
 // Deterministic: no network, no language model. A saved run is hostile data: read by one loader that
 // refuses links and special files, bounds the size, validates every field and rebuilds a clean object.
-import { closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Scope } from "./catalog";
 import type { Ignore } from "./config";
+import { UID, noLink, readOwn, stateHome } from "./kit";
 import { clean } from "./redact";
-import { type CheckResult, type Finding, SEVERITIES, type Severity, type Status, bySeverity, plural } from "./run";
+import { type CheckResult, type Finding, SEVERITIES, type Severity, type Status, bySeverity, moreFiles, plural, together } from "./run";
 
 export const DEFAULT_KEEP = 30;
 const SCHEMA = 1;
@@ -15,23 +15,7 @@ const SCHEMA = 1;
 const RUN_ID = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(?:-\d{1,6})?$/;
 /** A real run is under 1 MB for hundreds of repositories. */
 const MAX_RUN_BYTES = 32 * 1024 * 1024;
-const UID = process.getuid?.();
 const WINDOWS = process.platform === "win32";
-
-/**
- * Refuses a symbolic link where O_NOFOLLOW does not exist (Windows: the constant is undefined, so
- * opening would follow the link). Checked just before opening; elsewhere O_NOFOLLOW does it atomically.
- */
-function noLink(path: string): void {
-  if (constants.O_NOFOLLOW !== undefined) return;
-  let st: ReturnType<typeof lstatSync>;
-  try {
-    st = lstatSync(path);
-  } catch {
-    return; // missing: the open that follows reports it
-  }
-  if (st.isSymbolicLink()) throw Object.assign(new Error("symbolic link refused"), { code: "ELOOP" });
-}
 
 export interface Run {
   schema: 1;
@@ -54,8 +38,7 @@ export class HistoryError extends Error {
 
 /** <stateDir>/runs, stateDir defaulting to $XDG_STATE_HOME/niwa (~/.local/state/niwa). */
 export function runsDir(stateDir: string | undefined, env = process.env): string {
-  const xdg = env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(homedir(), ".local", "state");
-  return join(stateDir ?? join(xdg, "niwa"), "runs");
+  return join(stateDir ?? join(stateHome(env), "niwa"), "runs");
 }
 
 /** A folder of niwa's state (stateDir, runs): a real folder of the user, never a link. */
@@ -131,7 +114,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const STATUSES: Status[] = ["ok", "findings", "skipped", "error"];
 const SCOPES: Scope[] = ["machine", "repo"];
 
-const FINDING = ["rule", "message", "path", "line", "severity", "id", "key"];
+const FINDING = ["rule", "message", "path", "line", "severity", "id", "fingerprint", "key"];
 const finding = (v: unknown, keys = FINDING) => {
   const f = obj(v, "finding", keys);
   return {
@@ -141,24 +124,27 @@ const finding = (v: unknown, keys = FINDING) => {
     ...opt(f, "line", (x, w) => (Number.isSafeInteger(x) && (x as number) >= 0 ? (x as number) : bad(w))),
     ...opt(f, "severity", (x, w) => oneOf<Severity>(x, SEVERITIES, w)),
     ...opt(f, "id", (x, w) => text(x, w, 300)),
+    ...opt(f, "fingerprint", (x, w) => text(x, w, 100)),
     key: text(f.key, "key", 2000),
   } as Finding & { key: string };
 };
 
 const ignore = (v: unknown): Ignore => {
-  const i = obj(v, "ignore", ["kata", "identity", "rule", "path", "reason", "until"]);
+  const i = obj(v, "ignore", ["kata", "identity", "rule", "path", "id", "fingerprint", "reason", "until"]);
   return {
     kata: matching(i.kata, KATA, "kata"),
     ...opt(i, "identity", (x, w) => text(x, w, 300)),
     ...opt(i, "rule", (x, w) => text(x, w, 100)),
     ...opt(i, "path", (x, w) => text(x, w, 400)),
+    ...opt(i, "id", (x, w) => text(x, w, 300)),
+    ...opt(i, "fingerprint", (x, w) => text(x, w, 100)),
     reason: text(i.reason, "reason"),
     ...opt(i, "until", (x, w) => matching(x, DAY, w)),
   };
 };
 
 const result = (v: unknown): CheckResult => {
-  const r = obj(v, "result", ["kata", "target", "identity", "label", "scope", "perimeter", "status", "findings", "reason", "error", "ignored", "expiredIgnores"]);
+  const r = obj(v, "result", ["kata", "target", "identity", "label", "scope", "perimeter", "status", "findings", "covered", "reason", "error", "ignored", "expiredIgnores"]);
   return {
     kata: matching(r.kata, KATA, "kata"),
     target: nullable(r.target, "target", 1000),
@@ -168,6 +154,7 @@ const result = (v: unknown): CheckResult => {
     ...opt(r, "perimeter", (x, w) => matching(x, /^[0-9a-f]{16}$/, w)),
     status: oneOf(r.status, STATUSES, "status"),
     findings: list(r.findings, "findings").map((f) => finding(f)),
+    ...opt(r, "covered", (x, w) => list(x, w).map((y) => text(y, w, 300))),
     ...opt(r, "reason", (x, w) => text(x, w)),
     ...opt(r, "error", (x, w) => text(x, w)),
     ...opt(r, "ignored", (x, w) => list(x, w).map((y) => ({ ...finding(y, [...FINDING, "reason"]), reason: text((y as Obj).reason, "reason") }))),
@@ -235,31 +222,14 @@ export function loadRun(dir: string, name: string): Run {
   if (!RUN_ID.test(id)) throw new HistoryError(`unknown run: ${clean(name, 100)} (name expected like 2026-12-10T09-00-00-000Z, see ${dir})`, 2);
   const file = join(dir, `${id}.json`);
   const unreadable = (why: string) => new HistoryError(`run ${id} unreadable (${file}): ${why}; delete it or rerun niwa check --save`, 3);
-  let fd: number;
-  try {
-    ownDir(dir);
-    // No link followed, never blocked by a FIFO.
-    noLink(file);
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if (error instanceof HistoryError) throw error;
-    const code = (error as { code?: string }).code;
-    if (code === "ENOENT") throw new HistoryError(`unknown run: ${id} (see ${dir})`, 2);
-    throw unreadable(code === "ELOOP" ? "symbolic link refused" : clean((error as Error).message, 200));
-  }
   let raw: unknown;
   try {
-    const st = fstatSync(fd);
-    if (!st.isFile()) throw unreadable("not a regular file");
-    if (UID !== undefined && st.uid !== UID) throw unreadable("not owned by the user");
-    if (st.size > MAX_RUN_BYTES) throw unreadable(`over ${MAX_RUN_BYTES / 1024 / 1024} MB`);
-    const content = readFileSync(fd, "utf8");
-    if (content.length > MAX_RUN_BYTES) throw unreadable(`over ${MAX_RUN_BYTES / 1024 / 1024} MB`);
-    raw = JSON.parse(content);
+    ownDir(dir);
+    raw = JSON.parse(readOwn(file, MAX_RUN_BYTES));
   } catch (error) {
-    throw error instanceof HistoryError ? error : unreadable(clean((error as Error).message, 200));
-  } finally {
-    closeSync(fd);
+    if (error instanceof HistoryError) throw error;
+    if ((error as { code?: string }).code === "ENOENT") throw new HistoryError(`unknown run: ${id} (see ${dir})`, 2);
+    throw unreadable(clean((error as Error).message, 200));
   }
   try {
     return toRun(raw, id);
@@ -280,6 +250,31 @@ export interface DiffFinding extends Finding {
   since?: string;
   /** Resolved because an ignore of the config now covers it. */
   ignoredReason?: string;
+  /** Fleet report (--with): machines reporting this finding (absent without --with). */
+  machines?: string[];
+}
+
+export interface FleetMachine {
+  /** Machine identity (machine:<name>), or null when unreadable / missing. */
+  id: string | null;
+  /** Display name (machine:<name>, or cleaned source name when unreadable). */
+  name: string;
+  /** Source path ("local" for this machine's stateDir, or the --with path). */
+  source: string;
+  /** Latest run id and ISO date, or null when unreadable. */
+  run: { id: string; date: string } | null;
+  /** Previous run id and ISO date, or null on first run / single run file / unreadable. */
+  from: { id: string; date: string } | null;
+  /** Whole days since `run.date` (0 when < 24h), null when unreadable. */
+  ageDays: number | null;
+  /** True when `run.date` is older than 7 days. */
+  stale: boolean;
+  /** True when unreadable, stale, duplicate, missing machine identity, or has check errors. */
+  incomplete: boolean;
+  /** Finding counts for this machine. */
+  counts: { open: number; new: number; resolved: number; errors: number };
+  /** Fleet-level error for this machine (unreadable, stale, duplicate, missing identity), if any. */
+  error?: string;
 }
 
 type Where = { kata: string; target: string | null; identity: string | null; scope?: Scope; label?: string };
@@ -291,6 +286,8 @@ export interface Diff {
   to: { id: string; date: string };
   /** The `to` run has at least one error (incomplete run). */
   incomplete: boolean;
+  /** Fleet report (--with): one entry per machine (absent without --with). */
+  machines?: FleetMachine[];
   new: DiffFinding[];
   resolved: DiffFinding[];
   persisting: DiffFinding[];
@@ -307,10 +304,12 @@ const context = (r: CheckResult): Where => ({ kata: r.kata, target: r.target, id
 const flat = (run: Run) => new Map(run.results.flatMap((r) => r.findings.map((f): [string, DiffFinding] => [f.key, { ...f, ...context(r) }])));
 /** A target checked with given parameters: kata, scope, identity (stable when a repository moves), parameters. */
 const checkedKey = (r: CheckResult) => `${r.kata}|${r.scope ?? ""}|${r.identity}|${r.perimeter ?? ""}`;
+/** The covered part a finding is in: the longest one, since a part may be inside another (host/group, host/group/app). */
+const partOf = (f: Finding, r: CheckResult) => r.covered?.filter((c) => f.path?.startsWith(`${c}/`)).sort((a, b) => b.length - a.length)[0];
 const at = (r: CheckResult, place: string | null) => `${r.kata}|${r.scope ?? ""}|${place}`;
-const rank = (f: Finding) => (f.severity ? SEVERITIES.indexOf(f.severity) : 1.5);
+export const rank = (f: Finding) => (f.severity ? SEVERITIES.indexOf(f.severity) : 1.5);
 /** Most severe first, then by key: the same input always gives the same order. */
-const sorted = (list: DiffFinding[]) => list.sort((a, b) => rank(a) - rank(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+export const sorted = (list: DiffFinding[]) => list.sort((a, b) => rank(a) - rank(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 /** The status a whole kata had: its worst target. */
 const worst = (list: CheckResult[]) => (["error", "findings", "ok", "skipped"] as const).find((s) => list.some((r) => r.status === s))!;
 
@@ -330,18 +329,33 @@ function previousStatus(r: CheckResult, before: CheckResult[]): Status | undefin
 
 /**
  * Compares two runs by finding key. A finding gone from `to` is resolved only when an ignore now
- * covers it or its target (kata, scope, identity) was checked cleanly again with the same parameters;
- * else it is not rechecked. `older`: the runs before `from`, newest first (lazily loaded), to date the
- * persisting findings.
+ * covers it or its target (kata, scope, identity) was checked cleanly again with the same parameters,
+ * the part of the target it belongs to included (see CheckResult.covered); else it is not rechecked.
+ * `older`: the runs before `from`, newest first (lazily loaded), to date the persisting findings.
  */
 export function diffRuns(from: Run | null, to: Run, older: Iterable<Run> = []): Diff {
   const before: Map<string, DiffFinding> = from ? flat(from) : new Map();
   const after = flat(to);
-  const checkedBefore = new Map((from?.results ?? []).flatMap((r) => r.findings.map((f) => [f.key, checkedKey(r)] as const)));
-  const rechecked = new Set(to.results.filter((r) => r.identity !== null && (r.status === "ok" || r.status === "findings")).map(checkedKey));
+  const checkedBefore = new Map((from?.results ?? []).flatMap((r) => r.findings.map((f) => [f.key, r] as const)));
+  const rechecked = new Map(
+    to.results
+      .filter((r) => r.identity !== null && (r.status === "ok" || r.status === "findings" || (r.status === "error" && r.covered !== undefined)))
+      .map((r) => [checkedKey(r), r]),
+  );
   const nowIgnored = new Map(to.results.flatMap((r) => (r.ignored ?? []).map((f) => [f.key, f.reason] as const)));
   const gone = [...before.values()].filter((f) => !after.has(f.key));
-  const isResolved = (f: DiffFinding) => nowIgnored.has(f.key) || rechecked.has(checkedBefore.get(f.key)!);
+  const isRechecked = (f: DiffFinding) => {
+    const old = checkedBefore.get(f.key)!;
+    const now = rechecked.get(checkedKey(old));
+    if (!now) return false;
+    if (!old.covered) {
+      if (now.status === "error") return false;
+      return now.covered === undefined || partOf(f, now) !== undefined;
+    }
+    const part = partOf(f, old);
+    return part !== undefined && (now.covered?.includes(part) ?? false);
+  };
+  const isResolved = (f: DiffFinding) => nowIgnored.has(f.key) || isRechecked(f);
 
   const persisting = [...after.values()].filter((f) => before.has(f.key));
   const since = new Map(persisting.map((f) => [f.key, from!.date]));
@@ -390,7 +404,7 @@ const byKata = (list: { kata: string }[]) =>
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, l]) => `${k} ${l.length}`)
     .join(", ");
-const ignoreText = (i: Ignore) => `${i.kata} ${[i.identity, i.rule, i.path].filter(Boolean).join(" ") || "whole kata"} (${i.reason})`;
+const ignoreText = (i: Ignore) => `${i.kata} ${[i.identity, i.rule, i.path, i.id, i.fingerprint].filter(Boolean).join(" ") || "whole kata"} (${i.reason})`;
 /** Detailed like in check: critical, high, and findings without severity. */
 const detailed = (f: Finding) => rank(f) < 2;
 
@@ -448,21 +462,40 @@ export function reportMarkdown(d: Diff, guide: (kata: string) => string | undefi
   const first = d.from === null;
   const fresh = d.new;
   const out = [`# niwa · ${md(when(d.to.date))}`, ""];
-  if (first) out.push(`**First run**: no history to compare against, here is the full state. **${plural(fresh.length, "finding")}**${sev(fresh)}.`);
-  else {
+  if (d.machines) {
+    out.push(`**Fleet (${plural(d.machines.length, "machine")})**: **${fresh.length} new**${sev(fresh)}, ${d.resolved.length} resolved, ${d.persisting.length} still there.`);
+    if (fresh.length + d.resolved.length + d.statusChanges.length + d.notRechecked.length + d.configChanges.length === 0 && !d.incomplete) out.push("", "Nothing new.");
+  } else if (first) {
+    out.push(`**First run**: no history to compare against, here is the full state. **${plural(fresh.length, "finding")}**${sev(fresh)}.`);
+  } else {
     out.push(`**Summary**: **${fresh.length} new**${sev(fresh)}, ${d.resolved.length} resolved, ${d.persisting.length} still there (compared to the run of ${md(when(d.from!.date))}).`);
     if (fresh.length + d.resolved.length + d.statusChanges.length + d.notRechecked.length + d.configChanges.length === 0) out.push("", "Nothing new.");
   }
   if (d.incomplete) out.push("", `**Incomplete run**: ${plural(d.errors.length, "check")} in error (see below).`);
 
+  if (d.machines) {
+    out.push("", "## Machines", "");
+    for (const m of d.machines) {
+      const runInfo = m.run ? `${md(when(m.run.date))}${m.ageDays !== null ? ` (${m.ageDays === 0 ? "<1d" : `${m.ageDays}d`} old)` : ""}` : "unreadable";
+      const counts = m.run ? `${m.counts.open} open (${m.counts.new} new, ${m.counts.resolved} resolved)` : "—";
+      const state = m.incomplete ? `incomplete${m.error ? ` (${md(clean(m.error, 160))})` : ""}` : "ok";
+      out.push(`- **${md(m.name)}** · ${runInfo} · ${counts} · ${state}`);
+    }
+  }
+
+  const machinesTag = (f: DiffFinding) =>
+    f.machines && f.machines.length > 0 && !(f.machines.length === 1 && f.machines[0] === f.identity) ? ` · ${md(f.machines.join(", "))}` : "";
+
   const top = fresh.filter(detailed);
   if (top.length > 0) {
     out.push("", `## ${first ? "Critical and high findings" : "New critical and high findings"}`, "");
-    for (const f of top.slice(0, MAX_DETAILED)) {
+    const groups = together(top);
+    for (const { first: f, more } of groups.slice(0, MAX_DETAILED)) {
       const g = guide(f.kata);
-      out.push(`- **${f.severity ?? "no severity"}** · ${md(f.kata)} · ${md(who(f))} · ${md(where(f))}`, `  ${md(f.message)}${g ? ` Guide: ${md(g)}.` : ""}`);
+      out.push(`- **${f.severity ?? "no severity"}** · ${md(f.kata)} · ${md(who(f))}${machinesTag(f)} · ${md(where(f))}${moreFiles(more)}`, `  ${md(f.message)}${g ? ` Guide: ${md(g)}.` : ""}`);
     }
-    if (top.length > MAX_DETAILED) out.push(`- … and ${top.length - MAX_DETAILED} more: niwa report --format json.`);
+    const left = groups.slice(MAX_DETAILED).reduce((n, g) => n + 1 + g.more, 0);
+    if (left > 0) out.push(`- … and ${left} more: niwa report --format json.`);
   }
 
   const rest = fresh.filter((f) => !detailed(f));

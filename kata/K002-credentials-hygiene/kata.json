@@ -3,6 +3,7 @@
   "title": "Credentials hygiene: permissions of keys and access files, plaintext tokens, tracked .env files, git identity",
   "scope": ["machine", "repo"],
   "check": "check.ts",
+  "apply": "apply.ts",
   "params": {
     "credentialFiles": [".netrc", ".git-credentials", ".aws/credentials", ".config/gh/hosts.yml", ".kube/config", ".npmrc", ".pypirc", ".config/gcloud/application_default_credentials.json", ".config/gcloud/credentials.db"],
     "envTemplateSuffixes": ["example", "sample", "template", "dist", "defaults"],

@@ -1,0 +1,6 @@
+{
+  "id": "K016",
+  "title": "Running processes: cryptocurrency miners (pool URLs, algorithms, names), suspicious or deleted binaries, system-name masquerading, unreadable process count",
+  "scope": "machine",
+  "check": "check.ts"
+}
