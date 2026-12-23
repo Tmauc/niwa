@@ -11,8 +11,8 @@ import { TEST_OWNER, writeTeireConfig } from "./config-fixture";
 
 const dirs: string[] = [];
 const makeTemp = (prefix: string) => {
-  // Resolve symlinks (e.g. /var -> /private/var on macOS) so paths match git's canonical gitdir and realpathSync.
-  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  // Resolve symlinks (e.g. /var -> /private/var on macOS) so paths match git's canonical gitdir and realpathSync. .native also expands the short names of Windows (RUNNER~1).
+  const d = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
   dirs.push(d);
   return d;
 };
