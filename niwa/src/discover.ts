@@ -39,8 +39,8 @@ export function findRepos(roots: string[], exclude: string[] = []): string[] {
 
 /**
  * One target per repository, the first met: the same identity (a repository cloned twice, its
- * worktrees) counts once. A repository without identity is kept apart by its real path; one git
- * cannot read keeps no identity, so the runner reports the error.
+ * worktrees) counts once. One git cannot read keeps no identity, so the runner
+ * reports the error; it is kept apart by its real path.
  */
 export function uniqueRepos(dirs: string[]): { dir: string; identity?: Identity }[] {
   const seen = new Set<string>();
@@ -52,7 +52,7 @@ export function uniqueRepos(dirs: string[]): { dir: string; identity?: Identity 
     } catch {
       identity = undefined;
     }
-    const key = identity && "id" in identity ? identity.id : realPath(dir);
+    const key = identity?.id ?? realPath(dir);
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(identity ? { dir, identity } : { dir });

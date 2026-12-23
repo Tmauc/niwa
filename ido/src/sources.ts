@@ -83,7 +83,6 @@ function readInside(root: string, path: string): Buffer | undefined {
 
 function localRepo(dir: string): Repo {
   const identity = repoIdentity(dir);
-  if ("skip" in identity) throw new Error(`no stable identity: ${identity.skip}`);
   const files = git(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean);
   let head: string | undefined;
   try {

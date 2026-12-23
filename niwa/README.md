@@ -235,7 +235,7 @@ Findings are keyed by target identity, so a moved or re-cloned repository keeps 
 |---|---|---|
 | Repository with a network remote (`origin`, otherwise the only remote) | `host/path` in lowercase, without scheme, credentials, port or `.git` (`github.com/acme/app`) | the identity |
 | Repository without network remote, with a commit | `local:<12>` of the oldest root commit of `HEAD` | `<folder> (local · <6>)` |
-| Repository without network remote and without commit, or shallow clone | none: kata `skipped` | |
+| Repository without network remote and without commit, or shallow clone without remote | `path:<12>`, a hash of its folder: moved, committed or given a remote, it becomes another target | `<folder> (no commit yet · <6>)` |
 | `machine` kata | `machine:<name>`: the `LocalHostName` on macOS, otherwise the hostname, otherwise `unknown` | the identity |
 
 **Result per kata** (`--json`): `kata`, `target`, `identity`, `label`, `scope` (`machine` or `repo`), `perimeter` (fingerprint of what the kata checked: its parameters, plus the folders read for K011), `status` (`ok`, `findings`, `skipped` or `error`), `findings` (each with a unique key `identity|kata|rule|path|id`), `covered` (K013: the repositories read), `reason` or `error` (K013 may have both an error and findings: incomplete facts), depending on the config `ignored` and `expiredIgnores`, and in a fork `original` (see [Forks](#forks)).

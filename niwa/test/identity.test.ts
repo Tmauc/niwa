@@ -78,15 +78,18 @@ describe("repo identity", () => {
     expect(repoIdentity(dir)).toEqual(id);
   });
 
-  test("no commit, or a shallow clone without remote: skipped with the reason", () => {
-    expect(repoIdentity(repo())).toEqual({ skip: "no commit" });
+  test("no commit, or a shallow clone without remote: named by its folder", () => {
+    const empty = repo(), id = repoIdentity(empty);
+    expect(id).toEqual({ id: expect.stringMatching(/^path:[0-9a-f]{12}$/), label: expect.stringContaining(`${basename(empty)} (no commit yet · `) });
+    expect(repoIdentity(empty)).toEqual(id);
+    expect(repoIdentity(repo()).id).not.toBe(id.id);
     const source = repo();
     commit(source, "2020-01-01T00:00:00Z");
     commit(source, "2021-01-01T00:00:00Z");
     const shallow = join(tempDir(), "shallow");
     git(source, "clone", "-q", "--depth", "1", pathToFileURL(source).href, shallow);
     git(shallow, "remote", "remove", "origin");
-    expect(repoIdentity(shallow)).toEqual({ skip: "shallow clone without remote" });
+    expect(repoIdentity(shallow)).toMatchObject({ id: expect.stringMatching(/^path:/), label: expect.stringContaining("shallow clone without remote") });
   });
 
   test("not a git repository: an error, not an identity", () => {

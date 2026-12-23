@@ -289,7 +289,6 @@ export async function runCheck(
   } catch (error) {
     return fail((error as Error).message);
   }
-  if ("skip" in identity) return { kata: kata.id, target, identity: null, ...part, status: "skipped", findings: [], reason: identity.skip };
   if (controller?.aborted) return fail("interrupted");
   const start = () =>
     Bun.spawn([...scriptCommand(kata.check), target], {

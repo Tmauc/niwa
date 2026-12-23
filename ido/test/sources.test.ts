@@ -41,10 +41,10 @@ describe("local repositories", () => {
     expect(facts!.repos.map((r) => r.identity)).toEqual(["github.com/acme/app", expect.stringMatching(/^local:[0-9a-f]{12}$/)]);
   });
 
-  test("a repository without commit nor remote has no identity: an error", () => {
+  test("a repository without commit nor remote is read like any other, under the name of its folder", () => {
     const dir = tempDir();
     git(dir, "init", "-q");
-    expect(localRepos(dir)).toMatchObject({ repos: [], errors: [{ scope: "path", message: expect.stringContaining("no commit") }] });
+    expect(localRepos(dir)).toMatchObject({ repos: [{ identity: expect.stringMatching(/^path:[0-9a-f]{12}$/) }], errors: [] });
   });
 
   test("links leading outside are not read", async () => {

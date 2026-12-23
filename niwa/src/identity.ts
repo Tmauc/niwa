@@ -1,11 +1,13 @@
 // Identity of a check target, the first part of every finding key: stable across moves, folder
 // renames and machines, readable in a report, obtained without writing to the repo nor using the network.
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename } from "node:path";
 import { git as kitGit } from "./kit";
 
-/** `id` goes into finding keys, `label` is what a report shows; `skip` when there is no stable identity. */
-export type Identity = { id: string; label: string } | { skip: string };
+/** `id` goes into finding keys, `label` is what a report shows. */
+export type Identity = { id: string; label: string };
 
 /** The hardened git of kit.ts (a discovered repository is untrusted too); ok false on failure. */
 function git(dir: string, args: string[]): { ok: boolean; out: string } {
@@ -54,7 +56,16 @@ function rootCommit(dir: string, rev: string): string | undefined {
   return roots[0]?.[1];
 }
 
-/** origin, else the only remote, when it is a network one; else the oldest root commit; else skip. */
+/**
+ * What git gives no name to: the folder itself, until a first commit or a remote says better. Not skipped: an archive
+ * unpacked then `git init` may hold hooks an agent runs, and nothing else would say so.
+ */
+function folderIdentity(dir: string, why: string): Identity {
+  const hash = createHash("sha256").update(realpathSync(dir)).digest("hex");
+  return { id: `path:${hash.slice(0, 12)}`, label: `${basename(dir)} (${why} · ${hash.slice(0, 6)})` };
+}
+
+/** origin, else the only remote, when it is a network one; else the oldest root commit; else the folder. */
 export function repoIdentity(dir: string): Identity {
   const remotes = git(dir, ["remote"]);
   if (!remotes.ok) throw new Error(`git cannot read the repository: ${dir}`);
@@ -62,11 +73,11 @@ export function repoIdentity(dir: string): Identity {
   const remote = names.includes("origin") ? "origin" : names.length === 1 ? names[0] : undefined;
   const id = remote ? normalizeRemote(git(dir, ["remote", "get-url", "--end-of-options", remote]).out) : undefined;
   if (id) return { id, label: id };
-  if (git(dir, ["rev-parse", "--is-shallow-repository"]).out === "true") return { skip: "shallow clone without remote" };
+  if (git(dir, ["rev-parse", "--is-shallow-repository"]).out === "true") return folderIdentity(dir, "shallow clone without remote");
   // HEAD first: other refs (an orphan branch, a fetched upstream) must not change the identity.
   // --all only when HEAD is unborn (a new orphan branch), since a born HEAD always has a root.
   const root = rootCommit(dir, "HEAD") ?? rootCommit(dir, "--all");
-  if (!root) return { skip: "no commit" };
+  if (!root) return folderIdentity(dir, "no commit yet");
   return { id: `local:${root.slice(0, 12)}`, label: `${basename(dir)} (local · ${root.slice(0, 6)})` };
 }
 
