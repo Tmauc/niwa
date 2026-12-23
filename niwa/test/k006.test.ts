@@ -121,7 +121,9 @@ describe("K006 PATH", () => {
     expect(severity(status(mine, 0x1f01ff))).toEqual([]);
     expect(severity(status("S-1-5-21-1-2-3-1002", 0x1f01ff))).toEqual(["high"]);
     expect(severity(status("S-1-5-21-1-2-3-500", 0x1f01ff))).toEqual([]);
-    expect(windowsWritable({ me: mine, node: null, dirs: [{ path: "C:\\X", rules: null }] })).toMatchObject([{ severity: "low", message: expect.stringContaining("unreadable") }]);
+    expect(windowsWritable({ me: mine, node: null, dirs: [{ path: "C:\\X", rules: null }] })).toMatchObject([{ rule: "UNREAD", severity: "low", message: expect.stringContaining("1 of the 1 PATH folders unreadable") }]);
+    // Forty folders unreadable for one reason: one line, and the one that could be read is still judged.
+    expect(windowsWritable({ me: mine, node: null, dirs: [...Array.from({ length: 40 }, (_, i) => ({ path: `C:\\${i}`, rules: null })), { path: "C:\\X", rules: [{ sid: "S-1-5-11", rights: 0x2 }] }] }).map((f) => [f.rule, f.severity])).toEqual([["UNREAD", "low"], ["WRITABLE", "high"]]);
     expect(check(tempDir(), DEFAULTS, { PATH: tempDir(), SystemRoot: tempDir() }, "win32")).toMatchObject({ skip: expect.stringContaining("PowerShell not found") });
   });
 });

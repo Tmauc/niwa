@@ -239,6 +239,10 @@ function machine(home: string, params: Params, env: Env): Outcome {
   const kube = run("kubectl", ["config", "current-context"], env);
   if (kube) seen = true;
   const context = kube?.code === 0 ? kube.out.trim() : "";
+  // No context at all is also an exit 1, and a good one.
+  if (kube && kube.code !== 0 && !/current-context is not set/i.test(kube.err)) {
+    out.push(finding("UNREAD", "low", `active kubectl context unknown (kubectl config current-context ${kube.code === null ? "timed out" : `exits ${kube.code}`}): run it to see why.`, undefined, "kubectl"));
+  }
   if (context && isProd(context)) {
     out.push(finding("KUBE-PROD", "high",
       `active kubectl context "${context}" (production): every kubectl command, an agent's included, targets it. Switch back to a non-production context (kubectl config use-context <other>) or keep none (kubectl config unset current-context); target production explicitly (--context ${context}).`,

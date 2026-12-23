@@ -193,11 +193,11 @@ describe("CLI with a config", () => {
     const { code, out } = cli(args, tempDir());
     expect(code).toBe(1);
     expect(out.split("\n\n").map((s) => s.split("\n")[0])).toEqual([
-      "To look at first:", "Less urgent:", "Nothing to report:", "Skipped:", expect.stringMatching(/^Every check ran to its end\. \d+ findings: high 4, medium \d+, low \d+\.$/),
+      "To look at first:", "Less urgent:", "Nothing to report:", "Skipped:", expect.stringMatching(/^No check failed, some were skipped\. \d+ findings: high 4, medium \d+, low \d+\.$/),
     ]);
     // Same rule, same file: shown once, with how many more.
     expect(out.split("\n").filter((l) => l.includes("[high]"))).toEqual(["a", "b"].map((name) => `  [high] K001 DOCKER-PIPE  github.com/acme/${name} Dockerfile:2`));
-    expect(out).toContain("and 1 more like it: niwa check K001");
+    expect(out).toContain("and 1 more of this rule there (high 1): niwa check K001");
     expect(out).toMatch(/\n {2}K001 Hardened install baseline {2}medium \d+, low \d+\n/);
     expect(out).toContain("\n  K004 Repository hygiene\n");
     expect(out).toContain("\n  K013 Dependency health: no facts file");

@@ -16,7 +16,7 @@
 |---|---|---|
 | `EOL` | medium | an installed node, deno, python, ruby, go, rust, java, php, dotnet, pnpm or yarn whose cycle is past its end in `eol.json` (`path` = the install, `id` = `product@cycle`). Rust and Deno end a version at each release: reported 180 days after |
 | `EOL-TABLE` | medium | `eol.json` is older than `maxTableAgeDays`: its silence no longer proves anything |
-| `UNREAD` | low | runtimes whose version no file gives, or whose cycle the table does not have (`id` = their names): not compared, so not reported as fine |
+| `UNREAD` | low | (Windows) PATH folders whose access rules could not be read, in one finding (`id` = `path-rules`); runtimes whose version no file gives, or whose cycle the table does not have (`id` = their names): not compared, so not reported as fine |
 | `SHADOWED` | low | a second copy of node, bun, deno, python, ruby, go, rust, java, php, dotnet, pnpm or yarn behind the one that runs (`path` = the hidden copy). Links to one file, the shim of a version manager with the version it chose, and copies that come with the system count for nothing |
 | `WRITABLE` | high | a PATH folder, or the file of a known tool in it, that another account can write or replace, directly or through a parent folder; for a missing folder, that another account can create (Linux, macOS). Groups that hold only the user, `root`, and macOS `admin` and `wheel` are not other accounts. Windows: access rules of each PATH folder granting file creation to Everyone, Users, Authenticated Users, Interactive or another account; low when they cannot be read |
 | `RELATIVE-PATH` | high | an empty or relative entry in PATH (`id` = the entry). Windows ignores empty entries |
