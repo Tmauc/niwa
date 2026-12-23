@@ -78,7 +78,9 @@ export function spawnToolSync(argv: string[], opts: { cwd?: string; env?: Env } 
 /** Writes a temporary caller config for teire inside `dir` and returns its path. */
 export function writeTeireConfig(dir: string, overrides: Record<string, unknown> = {}, name = "teire.json"): string {
   const file = join(dir, name);
-  const config: Record<string, unknown> = { owner: TEST_OWNER, ...(TEST_NIWA ? { niwa: TEST_NIWA } : {}), ...overrides };
+  // Never the real ido, which teire would find next to it: a test opens no connection.
+  const ido = overrides.ido ?? writeFakeTool(dir, "ido-offline", "process.exit(0);\n");
+  const config: Record<string, unknown> = { owner: TEST_OWNER, ...(TEST_NIWA ? { niwa: TEST_NIWA } : {}), ...overrides, ido };
   writeFileSync(file, JSON.stringify(config));
   return file;
 }

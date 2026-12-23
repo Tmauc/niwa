@@ -324,6 +324,10 @@ export default defineWorkflow('ci', {
                 chmodSync(binDir, 0o755)
                 chmodSync(fakeHome, 0o777)
                 chmodSync(outDir, 0o777)
+                // The tests of mon make their projects here: a sandbox hides the temporary folder.
+                const monDir = join(ctx.workspace, 'node_modules', '.mon-test')
+                mkdirSync(monDir, { recursive: true })
+                chmodSync(monDir, 0o777)
                 for (const tool of ['bun', 'gitleaks']) {
                   const found = await ctx.sh.nothrow`command -v ${tool}`
                   const srcBin = found.stdout.trim()
