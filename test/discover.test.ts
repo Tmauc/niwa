@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_DEPTH, findRepos, uniqueRepos } from "../src/discover";
-import { cli, git, repo, tempDir, tree } from "./helpers";
+import { cli, git, repo, slashes, tempDir, tree } from "./helpers";
 
 /** a and b: two clones of one remote; c: local, with a worktree wt and a nested repository; d, e: never entered. */
 function roots() {
@@ -21,7 +21,7 @@ function roots() {
 describe("repository discovery", () => {
   test("repositories under the roots, not inside one, nor in node_modules or hidden folders; one per identity", () => {
     const root = roots();
-    expect(findRepos([root]).map((d) => d.slice(root.length + 1))).toEqual(["a", "c", "group/b", "wt"]);
+    expect(findRepos([root]).map((d) => slashes(d.slice(root.length + 1)))).toEqual(["a", "c", "group/b", "wt"]);
     expect(uniqueRepos(findRepos([root])).map((r) => r.dir.slice(root.length + 1))).toEqual(["a", "c"]);
     expect(findRepos([join(root, "missing")])).toEqual([]);
   });
@@ -60,7 +60,7 @@ describe("discovery depth", () => {
 });
 
 describe("exclusions", () => {
-  const names = (root: string, exclude: string[]) => findRepos([root], exclude).map((d) => d.slice(root.length + 1));
+  const names = (root: string, exclude: string[]) => findRepos([root], exclude).map((d) => slashes(d.slice(root.length + 1)));
 
   test("an excluded folder is neither listed nor entered", () => {
     const root = roots();

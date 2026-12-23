@@ -2,13 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULTS, check } from "../kata/K002-credentials-hygiene/check";
-import { git, gitEnv, repo, tempDir, tree } from "./helpers";
+import { PRIVATE_KEY, WINDOWS, git, gitEnv, repo, tempDir, tree } from "./helpers";
 
-const KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n";
+const KEY = PRIVATE_KEY;
 const rules = (findings: ReturnType<typeof check>) => (Array.isArray(findings) ? findings.map((f) => `${f.rule} ${f.path ?? f.id}`) : findings);
 const inRepo = (dir: string, params = DEFAULTS) => check(dir, "repo", params, gitEnv);
 
-describe("K002 machine scope", () => {
+// Windows has no POSIX modes: the kata skips this scope there.
+describe.skipIf(WINDOWS)("K002 machine scope", () => {
   const home = (modes: Record<string, number>) => {
     const dir = tree(tempDir(), { ".ssh/id_ed25519": KEY, ".ssh/id_ed25519.pub": "ssh-ed25519 AAAA", ".ssh/config": "Host x\n", ".netrc": "machine x", ".aws/credentials": "[default]" });
     for (const [path, mode] of Object.entries(modes)) chmodSync(join(dir, path), mode);

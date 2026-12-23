@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { loadCatalog } from "../src/catalog";
 import { ConfigError, applyIgnores, configPath, loadConfig, parseConfig, today } from "../src/config";
 import type { CheckResult } from "../src/run";
@@ -11,15 +11,15 @@ const parse = (raw: unknown) => parseConfig(raw, catalog);
 
 describe("config file", () => {
   test("path: --config, else NIWA_CONFIG, else XDG_CONFIG_HOME or ~/.config", () => {
-    expect(configPath("/a.json", { NIWA_CONFIG: "/b.json" })).toEqual({ path: "/a.json", explicit: true });
-    expect(configPath(undefined, { NIWA_CONFIG: "/b.json" })).toEqual({ path: "/b.json", explicit: true });
-    expect(configPath(undefined, { XDG_CONFIG_HOME: "/x" })).toEqual({ path: "/x/niwa/config.json", explicit: false });
+    expect(configPath("/a.json", { NIWA_CONFIG: "/b.json" })).toEqual({ path: resolve("/a.json"), explicit: true });
+    expect(configPath(undefined, { NIWA_CONFIG: "/b.json" })).toEqual({ path: resolve("/b.json"), explicit: true });
+    expect(configPath(undefined, { XDG_CONFIG_HOME: "/x" })).toEqual({ path: join("/x", "niwa", "config.json"), explicit: false });
     expect(configPath(undefined, {}).path).toEndWith(join(".config", "niwa", "config.json"));
     // --config "" is refused, not silently replaced by the default path
     expect(() => configPath("", { NIWA_CONFIG: "/a.json" })).toThrow("--config: empty path");
     // Bun starts in niwa's folder, so a relative path is resolved against the folder niwa was called from.
-    expect(configPath("cfg.json", { NIWA_CWD: "/work" }).path).toBe(join("/work", "cfg.json"));
-    expect(configPath(undefined, { NIWA_CONFIG: "../c.json", NIWA_CWD: "/work/repo" }).path).toBe(join("/work", "c.json"));
+    expect(configPath("cfg.json", { NIWA_CWD: "/work" }).path).toBe(resolve("/work", "cfg.json"));
+    expect(configPath(undefined, { NIWA_CONFIG: "../c.json", NIWA_CWD: "/work/repo" }).path).toBe(resolve("/work", "c.json"));
   });
 
   test("absent: empty config at the default path, an error when given explicitly", () => {
@@ -85,6 +85,8 @@ describe("config file", () => {
     ["ignore without reason", { ignore: [{ kata: "K001" }] }, "ignore[0].reason"],
     ["ignore with an unknown key", { ignore: [{ kata: "K001", reason: "r", rules: "X" }] }, "ignore[0].rules: unknown key"],
     ["ignore of an unknown kata", { ignore: [{ kata: "K999", reason: "r" }] }, "ignore[0].kata: unknown kata"],
+    ["ignore with a blank id", { ignore: [{ kata: "K001", id: " ", reason: "r" }] }, "ignore[0].id: non-blank text"],
+    ["ignore with a fingerprint that is not a text", { ignore: [{ kata: "K003", fingerprint: 12, reason: "r" }] }, "ignore[0].fingerprint: non-blank text"],
     ["ignore with a bad date", { ignore: [{ kata: "K001", reason: "r", until: "2030-02-30" }] }, "ignore[0].until: date"],
   ])("invalid: %s", (_, raw, message) => {
     expect(() => parse(raw)).toThrow(message);
@@ -115,6 +117,17 @@ describe("ignores", () => {
     // Windows separators in a finding path match too.
     const win = { ...result, findings: [finding("CI-PIN", ".github\\workflows\\ci.yml")] };
     expect(applyIgnores(win, [{ kata: "K001", path: ".github", reason: "r" }]).findings).toHaveLength(0);
+  });
+
+  test("an ignore by id covers that exact finding only; one with a fingerprint needs its fingerprint", () => {
+    const at = (id: string, fingerprint?: string) => ({ ...finding("R", "f"), id, ...(fingerprint ? { fingerprint } : {}) });
+    const left = (ignore: object, ...findings: ReturnType<typeof at>[]) =>
+      applyIgnores({ ...result, findings }, parseConfig({ ignore: [{ kata: "K001", reason: "r", ...ignore }] }, catalog).ignore).findings.map((f) => `${f.id} ${f.fingerprint ?? ""}`.trim());
+    expect(left({ id: "a@v1" }, at("a@v1"), at("a@v1#2"), at("a@v10"), at("b"))).toEqual(["a@v1#2", "a@v10", "b"]);
+    expect(left({ id: "key" }, at("key", "aaaaaa"))).toEqual(["key aaaaaa"]);
+    expect(left({ fingerprint: "aaaaaa" }, at("key", "bbbbbb"), at("key, #2", "aaaaaa"), at("other"))).toEqual(["key bbbbbb", "other"]);
+    // Without id nor fingerprint, an ignore covers what it always did.
+    expect(left({ rule: "R", path: "f" }, at("key", "aaaaaa"), at("x"))).toEqual([]);
   });
 
   test("an expired ignore no longer applies and is reported", () => {

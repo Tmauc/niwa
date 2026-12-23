@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { Scope } from "../../src/catalog";
-import { type Env, type Json, asObject, filesNamed, finding, list, main, read, readJson, rel, scopeOf } from "../../src/kit";
+import { type Env, type Json, asObject, envVar, filesNamed, finding, list, main, read, readJson, rel, scopeOf } from "../../src/kit";
 import { kataParams } from "../../src/catalog";
 import { clean, redact } from "../../src/redact";
 import type { Finding } from "../../src/run";
@@ -201,7 +201,7 @@ function serverFindings(servers: Server[], base: string, fromRepo: boolean, know
     }
     for (const field of secretFields(spec)) {
       out.push(finding("MCP-SECRET", "high",
-        `MCP server "${name}": ${field} contains a plaintext secret. Revoke it if it may have leaked, put it in an environment variable (or the keychain) and reference it: "\${NAME}" (Claude, Gemini, Antigravity), env_vars = ["NAME"] or bearer_token_env_var = "NAME" (Codex).`, path, `${name}: ${field}`));
+        `MCP server "${name}": ${field} contains a plaintext secret. Revoke it if it may have leaked, put it in an environment variable (or the keychain) and reference it: "\${NAME}" (Claude, Gemini, Antigravity), env_vars = ["NAME"] or bearer_token_env_var with its name (Codex).`, path, `${name}: ${field}`));
     }
   }
   return out;
@@ -224,9 +224,11 @@ function hookFindings(file: string, hooks: unknown, base: string, fromRepo: bool
 }
 
 function machine(home: string, params: Params, env: Env): Finding[] {
-  const claudeDir = env.CLAUDE_CONFIG_DIR || join(home, ".claude");
-  const codexDir = env.CODEX_HOME || join(home, ".codex");
-  const claudeJsonFile = env.CLAUDE_CONFIG_DIR ? join(claudeDir, ".claude.json") : join(home, ".claude.json");
+  const claudeConfigDir = envVar(env, "CLAUDE_CONFIG_DIR");
+  const codexHome = envVar(env, "CODEX_HOME");
+  const claudeDir = claudeConfigDir || join(home, ".claude");
+  const codexDir = codexHome || join(home, ".codex");
+  const claudeJsonFile = claudeConfigDir ? join(claudeDir, ".claude.json") : join(home, ".claude.json");
   const claudeJson = readJson(claudeJsonFile, home) ?? {};
   const geminiFile = join(home, ".gemini", "settings.json");
   const gemini = readJson(geminiFile, home) ?? {};

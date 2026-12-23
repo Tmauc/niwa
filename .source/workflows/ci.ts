@@ -401,7 +401,7 @@ export default defineWorkflow('ci', {
           try {
             // 1. Launcher & catalog smoke test.
             const { stdout: listOut } = await ctx.sh`env -i PATH=${ctx.env.PATH} HOME=${fakeHome} ./niwa list`
-            for (const id of ['K001', 'K002', 'K003', 'K004', 'K005', 'K011', 'K012']) {
+            for (const id of ['K001', 'K002', 'K003', 'K004', 'K005', 'K006', 'K007', 'K008', 'K011', 'K012', 'K013']) {
               if (!listOut.includes(id)) throw new Error(`niwa list missing kata ${id}`)
             }
 

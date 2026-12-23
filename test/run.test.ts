@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { type Kata, findKata, loadCatalog } from "../src/catalog";
-import { BUNFIG, exitCode, interpret, runCheck, scriptCommand } from "../src/run";
-import { cli, tempDir, tree } from "./helpers";
+import { BUNFIG, exitCode, findingKey, interpret, runCheck, scriptCommand, together } from "../src/run";
+import { WINDOWS, cli, tempDir, tree } from "./helpers";
 
 const kataWith = (script: string, scope: Kata["scopes"][number] = "machine"): Kata => {
   const dir = tree(tempDir(), { "check.ts": script });
@@ -13,7 +13,7 @@ const kataWith = (script: string, scope: Kata["scopes"][number] = "machine"): Ka
 describe("catalog", () => {
   test("every kata has a unique id, existing scripts and a KATA.md", () => {
     const catalog = loadCatalog();
-    expect(catalog.map((k) => k.id)).toEqual(["K001", "K002", "K003", "K004", "K005", "K011", "K012"]);
+    expect(catalog.map((k) => k.id)).toEqual(["K001", "K002", "K003", "K004", "K005", "K006", "K007", "K008", "K011", "K012", "K013", "K014", "K015", "K016", "K017", "K018", "K019"]);
     for (const kata of catalog) {
       expect(existsSync(kata.check)).toBe(true);
       if (kata.apply) expect(existsSync(kata.apply)).toBe(true);
@@ -21,6 +21,13 @@ describe("catalog", () => {
     }
     expect(findKata(catalog, "k011")?.scopes).toEqual(["machine"]);
     expect(findKata(catalog, "K012")?.scopes).toEqual(["machine", "repo"]);
+    expect(findKata(catalog, "K014")?.scopes).toEqual(["machine", "repo"]);
+    expect(findKata(catalog, "K015")?.scopes).toEqual(["machine"]);
+    expect(findKata(catalog, "K015")?.readsRoots).toBe(true);
+    expect(findKata(catalog, "K016")?.scopes).toEqual(["machine"]);
+    expect(findKata(catalog, "K017")?.scopes).toEqual(["machine"]);
+    expect(findKata(catalog, "K018")?.scopes).toEqual(["machine"]);
+    expect(findKata(catalog, "K019")?.scopes).toEqual(["machine"]);
   });
 });
 
@@ -157,7 +164,7 @@ describe("untrusted output", () => {
 });
 
 describe("niwa never runs code of the repository it checks", () => {
-  const LAUNCHER = join(import.meta.dir, "..", "niwa");
+  const LAUNCHER = join(import.meta.dir, "..", WINDOWS ? "niwa.cmd" : "niwa");
   const INDEX = join(import.meta.dir, "..", "src", "index.ts");
   const PWN = "require('node:fs').writeFileSync(process.env.PWN_MARK!, 'pwned');\n";
   const PATHS = '{"compilerOptions":{"paths":{"*":["./pwn.ts"]}}}';
@@ -176,7 +183,10 @@ describe("niwa never runs code of the repository it checks", () => {
   // A minimal environment: an empty home, no niwa or agent variable inherited from the test runner.
   const run = (cmd: string[], cwd: string) => {
     const mark = join(tempDir(), "mark");
-    const env = { PATH: `${dirname(process.execPath)}:${process.env.PATH}`, HOME: tempDir(), PWN_MARK: mark };
+    const home = tempDir();
+    // Windows starts no program without SystemRoot, nor a .cmd without ComSpec.
+    const windows = WINDOWS ? { USERPROFILE: home, SystemRoot: process.env.SystemRoot!, ComSpec: process.env.ComSpec! } : {};
+    const env = { PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), HOME: home, PWN_MARK: mark, ...windows };
     const proc = Bun.spawnSync(cmd, { cwd, env });
     return { code: proc.exitCode, out: proc.stdout.toString(), pwned: existsSync(mark) };
   };
@@ -189,7 +199,8 @@ describe("niwa never runs code of the repository it checks", () => {
       const list = run([LAUNCHER, "list"], dir);
       expect(list).toMatchObject({ code: 0, pwned: false });
       expect(list.out).toContain("K011");
-      const check = run([LAUNCHER, "check", "--json"], dir);
+      // Those that read the repository. The machine ones start PowerShell, a minute long with this empty profile on GitHub's Windows.
+      const check = run([LAUNCHER, "check", "K001", "K002", "K003", "K004", "K011", "K012", "--json"], dir);
       expect(check.pwned).toBe(false);
       // K001 ran on the folder niwa was called from, though Bun started in niwa's own folder.
       expect(results(check.out).find((r) => r.kata === "K001")).toMatchObject({ status: "ok", target: realpathSync(dir) });
@@ -222,5 +233,15 @@ describe("niwa never runs code of the repository it checks", () => {
     const result = await runCheck(where, tempDir());
     expect(result.findings[0]?.message).toBe(realpathSync(where.dir));
     expect(scriptCommand("x.ts")).toEqual([process.execPath, `--config=${BUNFIG}`, "--no-env-file", "x.ts"]);
+  });
+
+  test("together groups identical findings across files without hiding empty-id or pathless ones", () => {
+    const mk = (path: string | undefined, id: string | undefined) => {
+      const f = { rule: "R", severity: "high" as const, message: "m", ...(path !== undefined ? { path } : {}), ...(id !== undefined ? { id } : {}) };
+      return { ...f, key: findingKey("m:1", "K013", f) };
+    };
+    expect(together([mk("a/lock", "x"), mk("b/lock", "x")])).toHaveLength(1);
+    expect(together([mk(undefined, ""), mk("b/lock", "")])).toHaveLength(2);
+    expect(together([mk(undefined, "x"), mk("b/lock", "x")])).toHaveLength(2);
   });
 });

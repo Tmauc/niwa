@@ -1,6 +1,7 @@
 // Shared by the kata scripts: findings with clean texts, commands looked up on the PATH they are
 // given (tests pass fake ones), read-only git, and the entry point printing the result.
-import { accessSync, constants, type Dirent, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { Scope } from "./catalog";
 import { clean } from "./redact";
@@ -8,7 +9,8 @@ import type { Finding, Severity } from "./run";
 
 export type Env = Record<string, string | undefined>;
 export type Json = Record<string, unknown>;
-export type Outcome = Finding[] | { skip: string };
+/** What a check prints (see interpret in run.ts). */
+export type Outcome = Finding[] | { skip: string } | { findings: Finding[]; covered: string[]; error?: string };
 
 /** A finding, its texts cleaned here so that ids are computed on what the report shows (the runner cleans again). */
 export const finding = (rule: string, severity: Severity, message: string, path?: string, id?: string, line?: number): Finding => ({
@@ -43,11 +45,44 @@ export const which = (name: string, env: Env, extra: string[] = []) =>
   Bun.which(name, { PATH: [envVar(env, "PATH") ?? "", ...extra].filter(Boolean).join(delimiter) }) ?? undefined;
 
 /** Runs a command found by `which`, never through a shell; undefined when it is absent. `code` is null when killed (timeout). */
-export function run(name: string, args: string[], env: Env, { extra = [], timeout = 20_000, cwd }: { extra?: string[]; timeout?: number; cwd?: string } = {}): { code: number | null; out: string } | undefined {
+export function run(name: string, args: string[], env: Env, { extra = [], timeout = 20_000, cwd, maxBuffer }: { extra?: string[]; timeout?: number; cwd?: string; maxBuffer?: number } = {}): { code: number | null; out: string; err: string } | undefined {
   const bin = which(name, env, extra);
   if (!bin) return undefined;
-  const proc = Bun.spawnSync([bin, ...args], { env: env as Record<string, string>, stdout: "pipe", stderr: "pipe", timeout, cwd });
-  return { code: proc.signalCode ? null : proc.exitCode, out: proc.stdout.toString() };
+  const proc = Bun.spawnSync([bin, ...args], { env: env as Record<string, string>, stdout: "pipe", stderr: "pipe", timeout, cwd, maxBuffer });
+  return { code: proc.signalCode ? null : proc.exitCode, out: proc.stdout.toString(), err: proc.stderr.toString() };
+}
+
+/**
+ * The JSON a read-only Windows PowerShell script prints (-NoProfile: no user script runs), undefined
+ * without PowerShell; a failure or anything else than JSON is an error, never a silent pass.
+ */
+export function powershell(script: string, env: Env, { sensitive = false, timeout = 55_000 } = {}): unknown {
+  const encoded = Buffer.from(`$ErrorActionPreference = 'Stop'\n$ProgressPreference = 'SilentlyContinue'\ntry { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}\n${script}`, "utf16le").toString("base64");
+  const extra = [join(envVar(env, "SystemRoot") ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0")];
+  const r = run("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], env, { extra, timeout, maxBuffer: sensitive ? 16 * 1024 * 1024 : undefined });
+  if (!r) return undefined;
+  if (r.code !== 0) {
+    const why = sensitive ? "" : clean(r.err || r.out, 200);
+    throw new Error(`Windows PowerShell failed${r.code === null ? " (timed out)" : ` (exit ${r.code})`}${why ? `: ${why}` : ""}`);
+  }
+  try {
+    return JSON.parse(r.out);
+  } catch {
+    const sample = sensitive ? "" : clean(r.out, 120);
+    throw new Error(`Windows PowerShell: unreadable output (JSON expected)${sample ? `: ${sample}` : ""}`);
+  }
+}
+
+export const NO_POWERSHELL = "Windows PowerShell not found: nothing to check on this system";
+
+/** A list as ConvertTo-Json prints it: a single element comes out alone, a failed part null. */
+export const listOf = <T>(v: unknown): T[] | null => (v === null || v === undefined ? null : Array.isArray(v) ? v : [v as T]);
+
+/** Positive per-area loss counts emitted by PowerShell scripts (`lost: { tasks: 2 }`). */
+export function lostCounts(raw: unknown): [string, number][] {
+  return Object.entries(asObject(raw))
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1]) && entry[1] > 0)
+    .map(([area, count]) => [area, Math.floor(count)]);
 }
 
 /**
@@ -154,19 +189,86 @@ export function list(dir: string): Dirent[] | undefined {
   }
 }
 
+export const UID = process.getuid?.();
+
+/** $XDG_STATE_HOME when absolute, else ~/.local/state. */
+export const stateHome = (env: Env, home = homedir()) =>
+  env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(home, ".local", "state");
+
+/**
+ * Refuses a symbolic link where O_NOFOLLOW does not exist (Windows: the constant is undefined, so
+ * opening would follow the link). Checked just before opening; elsewhere O_NOFOLLOW does it atomically.
+ */
+export function noLink(path: string): void {
+  if (constants.O_NOFOLLOW !== undefined) return;
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(path);
+  } catch {
+    return; // missing: the open that follows reports it
+  }
+  if (st.isSymbolicLink()) throw Object.assign(new Error("symbolic link refused"), { code: "ELOOP" });
+}
+
+/**
+ * Text of a state file written by one of the user's tools: a regular file they own, never through a
+ * link, never blocked by a FIFO, at most `max` bytes. Anything else throws, the system `code` kept (ENOENT).
+ */
+export function readOwn(file: string, max: number): string {
+  let fd: number;
+  try {
+    noLink(file);
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    throw (error as { code?: string }).code === "ELOOP" ? new Error("symbolic link refused") : error;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error("not a regular file");
+    if (UID !== undefined && st.uid !== UID) throw new Error("not owned by the user");
+    const tooBig = () => new Error(`over ${max / 1024 / 1024} MB`);
+    if (st.size > max) throw tooBig();
+    const content = readFileSync(fd, "utf8");
+    if (content.length > max) throw tooBig();
+    return content;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Larger files are not read: no instruction or config file is that big, and memory stays bounded. */
 const MAX_READ = 16 * 1024 * 1024;
 
 /**
  * A file's text, undefined when it is not a regular file (a FIFO would block, a device never ends; a
  * link is followed to its target), is too large or cannot be read: a kata reads what it can, never more.
+ * Opened non-blocking and checked via fstat so a FIFO swapped in between stat and open cannot hang.
  */
-export function read(file: string): string | undefined {
+export function read(file: string, max = MAX_READ): string | undefined {
+  let fd: number;
   try {
-    const st = statSync(file);
-    return st.isFile() && st.size <= MAX_READ ? readFileSync(file, "utf8") : undefined;
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch {
     return undefined;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > max) return undefined;
+    const chunks: Buffer[] = [];
+    const buf = Buffer.allocUnsafe(Math.min(64 * 1024, max + 1));
+    let total = 0;
+    for (;;) {
+      const n = readSync(fd, buf, 0, Math.min(buf.length, max + 1 - total), null);
+      if (n === 0) break;
+      total += n;
+      if (total > max) return undefined;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -246,7 +348,13 @@ export function realPath(p: string): string {
 }
 
 /** Whether `dir` is `folder` or inside it, compared as written (real paths from realPath): no `..` resolved. */
-export const within = (dir: string, folder: string) => dir === folder || dir.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+export function within(dir: string, folder: string, platform: string = process.platform): boolean {
+  const win = platform === "win32";
+  const s = win ? "\\" : "/";
+  const norm = (p: string) => (win ? p.replaceAll("/", "\\").toLowerCase() : p);
+  const [a, b] = [norm(dir), norm(folder)];
+  return a === b || a.startsWith(b.endsWith(s) ? b : b + s);
+}
 
 /** Whether a real path is one of the excluded folders (real paths) or under one. */
 export const excluded = (dir: string, exclude: string[]) => exclude.some((e) => within(dir, e));

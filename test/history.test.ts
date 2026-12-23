@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type Run, diffExitCode, diffRuns, formatDiff, listRuns, loadRun, reportMarkdown, runsDir, saveRun } from "../src/history";
 import { type CheckResult, type Finding, findingKey } from "../src/run";
 import { clean } from "../src/redact";
-import { cli, repo, tempDir, tree } from "./helpers";
+import { WINDOWS, cli, repo, tempDir, tree } from "./helpers";
 
 const ID = "machine:mac";
 const f = (rule: string, severity?: Finding["severity"], message = `${rule}: fix this`) => {
@@ -36,8 +36,10 @@ describe("history", () => {
     const saved = saveRun(dir, [result([f("CLAUDE-ALLOW", "high")])], 30, new Date("2026-12-10T09:00:00.123Z"));
     expect(saved.id).toBe("2026-12-10T09-00-00-123Z");
     expect(readdirSync(dir)).toEqual([`${saved.id}.json`]);
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
-    expect(statSync(join(dir, `${saved.id}.json`)).mode & 0o777).toBe(0o600);
+    if (!WINDOWS) {
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(statSync(join(dir, `${saved.id}.json`)).mode & 0o777).toBe(0o600);
+    }
     expect(loadRun(dir, saved.id)).toEqual(saved);
     // Same millisecond: another file, sorted after.
     const again = saveRun(dir, [], 30, new Date("2026-12-10T09:00:00.123Z"));
@@ -138,6 +140,16 @@ describe("diff", () => {
     expect(d.new).toHaveLength(2);
     expect(d.statusChanges).toEqual([]);
     expect(formatDiff(d)).toContain("first run");
+  });
+
+  test("an old run without covered compared to a new run with partial covered never resolves uncovered findings", () => {
+    const fa = { ...f("R", "high", "m"), path: "github.com/acme/a/lock.json", id: "x", key: findingKey(ID, "K013", { rule: "R", path: "github.com/acme/a/lock.json", id: "x", message: "m" }) };
+    const fb = { ...f("R", "high", "m"), path: "github.com/acme/b/lock.json", id: "y", key: findingKey(ID, "K013", { rule: "R", path: "github.com/acme/b/lock.json", id: "y", message: "m" }) };
+    const before = run({ ...result([fa, fb]), kata: "K013" });
+    const after = run({ ...result([]), kata: "K013", covered: ["github.com/acme/a"] });
+    const d = diffRuns(before, after);
+    expect(d.resolved.map((x) => x.path)).toEqual(["github.com/acme/a/lock.json"]);
+    expect(d.notRechecked.map((x) => x.path)).toEqual(["github.com/acme/b/lock.json"]);
   });
 });
 
@@ -255,7 +267,8 @@ describe("hostile history, diff and report", () => {
     }
   });
 
-  test("a FIFO named like a run is refused, never blocks", () => {
+  // Windows has no FIFO in its file system.
+  test.skipIf(WINDOWS)("a FIFO named like a run is refused, never blocks", () => {
     const { dir, niwa } = stateWith({ [ID1]: JSON.stringify(valid()) });
     expect(Bun.spawnSync(["mkfifo", join(dir, `${ID2}.json`)]).exitCode).toBe(0);
     expect(listRuns(dir)).toEqual([ID1]); // not a run
@@ -281,7 +294,7 @@ describe("hostile history, diff and report", () => {
     symlinkSync(elsewhere, join(root, "state", "runs"));
     const dir = join(root, "state", "runs");
     expect(() => saveRun(dir, [], 1)).toThrow(expect.objectContaining({ code: 3, message: expect.stringContaining("symbolic link") }));
-    expect(statSync(elsewhere).mode & 0o777).toBe(0o755);
+    if (!WINDOWS) expect(statSync(elsewhere).mode & 0o777).toBe(0o755);
     expect(readdirSync(elsewhere)).toEqual([`${ID1}.json`]); // retention did not run there either
     expect(() => listRuns(dir)).toThrow(expect.objectContaining({ code: 3 }));
     expect(() => loadRun(dir, ID1)).toThrow(expect.objectContaining({ code: 3 }));
@@ -297,6 +310,7 @@ describe("hostile history, diff and report", () => {
     mkdirSync(own, { mode: 0o750 });
     chmodSync(own, 0o750);
     saveRun(join(own, "runs"), []);
+    if (WINDOWS) return; // no mode bits there
     expect(statSync(own).mode & 0o777).toBe(0o750);
     expect(statSync(join(own, "runs")).mode & 0o777).toBe(0o700);
   });

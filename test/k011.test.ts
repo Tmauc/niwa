@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { ANY, DEFAULTS, check as checkWith, claudeCovers, claudeGuard, claudeRisk, covers } from "../kata/K011-agent-push-permission/check";
 import { interpret, type Severity } from "../src/run";
 import { tempDir, tree } from "./helpers";
@@ -208,10 +208,10 @@ describe("K011 Claude Code", () => {
     const files = { "code/a/.claude/settings.json": settings({ allow: ["Bash(git push:*)"] }), "other/.claude/settings.json": settings({ allow: ["Bash"] }) };
     const root = home(files);
     expect(check(root, [])).toEqual([]);
-    expect(check(root).map((f) => f.path)).toEqual([join("code", "a", ".claude", "settings.json")]);
+    expect(check(root).map((f) => f.path)).toEqual([posix.join("code", "a", ".claude", "settings.json")]);
     expect(check(root, [join(root, "code"), join(root, "other")]).map((f) => f.path)).toEqual([
-      join("code", "a", ".claude", "settings.json"),
-      join("other", ".claude", "settings.json"),
+      posix.join("code", "a", ".claude", "settings.json"),
+      posix.join("other", ".claude", "settings.json"),
     ]);
     // A root outside the home folder: absolute paths. The home folder as a root: user settings read once.
     const outside = home(files);
@@ -221,7 +221,7 @@ describe("K011 Claude Code", () => {
     // A folder named ..foo inside the home folder stays relative.
     expect(check(home({ "..foo/.claude/settings.json": settings({ allow: ["Bash"] }) }), []).length).toBe(0);
     const dots = home({ "..foo/.claude/settings.json": settings({ allow: ["Bash"] }) });
-    expect(check(dots, [join(dots, "..foo")]).map((f) => f.path)).toEqual([join("..foo", ".claude", "settings.json")]);
+    expect(check(dots, [join(dots, "..foo")]).map((f) => f.path)).toEqual([posix.join("..foo", ".claude", "settings.json")]);
   });
 
   test("a missing or unreadable root is an error, not a silent ok", () => {
@@ -237,7 +237,7 @@ describe("K011 Claude Code", () => {
       "code/other-x/.claude/settings.json": settings({ allow: ["Bash(git push:*)"] }),
     });
     const paths = (exclude: string[]) => checkWith(root, { ...DEFAULTS, roots: [join(root, "code")], exclude }, {}).map((f) => f.path!).sort();
-    const [mine, other, otherX] = ["mine", join("other", "app"), "other-x"].map((d) => join("code", d, ".claude", "settings.json")) as [string, string, string];
+    const [mine, other, otherX] = ["mine", posix.join("other", "app"), "other-x"].map((d) => posix.join("code", d, ".claude", "settings.json")) as [string, string, string];
     const all = [mine, otherX, other]; // sorted: "-" before "/"
     expect(paths([])).toEqual(all);
     expect(paths([join(root, "code", "other")])).toEqual([mine, otherX]);
@@ -254,8 +254,8 @@ describe("K011 Claude Code", () => {
     expect(paths({ roots: [join(root, "code")], exclude: [join(root, "code")] })).toEqual([]);
     expect(paths({ roots: [app, join(root, "nope")], exclude: [join(root, "code"), join(root, "nope")] })).toEqual([]);
     // --repo (or the folder called from) wins over the exclusion that holds it; an exclusion inside it still applies.
-    const own = join("code", "app", ".claude", "settings.json");
-    const sub = join("code", "app", "sub", ".claude", "settings.json");
+    const own = posix.join("code", "app", ".claude", "settings.json");
+    const sub = posix.join("code", "app", "sub", ".claude", "settings.json");
     expect(paths({ roots: [join(root, "code"), app], exclude: [join(root, "code")], repo: app })).toEqual([own, sub]);
     expect(paths({ roots: [app], exclude: [app, join(app, "sub")], repo: app })).toEqual([own]);
   });
@@ -265,7 +265,7 @@ describe("K011 Claude Code", () => {
     const root = home({ "code/excluded/shared-claude/settings.json": settings({ allow: ["Bash(git push:*)"] }), "code/mine/README": "" });
     symlinkSync(join(root, "code", "excluded", "shared-claude"), join(root, "code", "mine", ".claude"));
     const paths = (exclude: string[]) => checkWith(root, { ...DEFAULTS, roots: [join(root, "code", "mine")], exclude }, {}).map((f) => f.path);
-    expect(paths([])).toEqual([join("code", "mine", ".claude", "settings.json")]);
+    expect(paths([])).toEqual([posix.join("code", "mine", ".claude", "settings.json")]);
     for (const e of [join(root, "code", "excluded"), join(root, "code", "mine", ".claude"), join(root, "code", "excluded", "shared-claude")]) expect(paths([e])).toEqual([]);
   });
 
@@ -283,14 +283,14 @@ describe("K011 Claude Code", () => {
     const { symlinkSync } = await import("node:fs");
     const root = home({ "shared/settings.json": settings({ allow: ["Bash(git push:*)"] }), "code/app/README": "" });
     symlinkSync(join(root, "shared"), join(root, "code", "app", ".claude"));
-    expect(check(root).map((f) => f.path)).toEqual([join("code", "app", ".claude", "settings.json")]);
+    expect(check(root).map((f) => f.path)).toEqual([posix.join("code", "app", ".claude", "settings.json")]);
   });
 
   test("CLAUDE_CONFIG_DIR moves the user settings", () => {
     const root = home({ "cfg/settings.json": settings({ allow: ["Bash(git push:*)"] }) });
     expect(check(root, [], { CLAUDE_CONFIG_DIR: join(root, "cfg") }).map((f) => `${f.rule} ${f.path}`)).toEqual([
-      `CLAUDE-ALLOW ${join("cfg", "settings.json")}`,
-      `CLAUDE-NO-ASK-PUSH ${join("cfg", "settings.json")}`,
+      `CLAUDE-ALLOW ${posix.join("cfg", "settings.json")}`,
+      `CLAUDE-NO-ASK-PUSH ${posix.join("cfg", "settings.json")}`,
     ]);
   });
 
@@ -313,7 +313,7 @@ describe("K011 Claude Code", () => {
     }));
     expect(found.map((f) => f.path)).toEqual([]); // the user ask rule guards git push everywhere
     const unguarded = check(home({ "code/a/b/.claude/settings.json": settings({ allow: ["Bash(git push:*)"] }) }));
-    expect(unguarded.map((f) => f.path)).toEqual([join("code", "a", "b", ".claude", "settings.json")]);
+    expect(unguarded.map((f) => f.path)).toEqual([posix.join("code", "a", "b", ".claude", "settings.json")]);
   });
 
   test("an invalid file is an error that does not quote its content", () => {
@@ -367,7 +367,7 @@ describe("K011 Codex", () => {
     // The id is the pattern as words (never JSON: an escaped quote would hide a secret from the masking).
     expect(codex(text)).toEqual(["CODEX-ALLOW git", "CODEX-ALLOW git push", "CODEX-ALLOW gh {pr,issue} merge", "CODEX-ALLOW helm upgrade"]);
     const [, second] = check(home({ ".codex/rules/default.rules": text }), []);
-    expect(second).toMatchObject({ path: join(".codex", "rules", "default.rules"), line: 2 });
+    expect(second).toMatchObject({ path: posix.join(".codex", "rules", "default.rules"), line: 2 });
     expect(second?.message).toContain('prefix_rule(pattern=["git","push"], decision="prompt")');
   });
 
@@ -427,7 +427,7 @@ describe("K011 Codex", () => {
     expect(rules({ ".codex/config.toml": 'sandbox_mode = "danger-full-access"\napproval_policy = "untrusted"\n', "code/app/.codex/config.toml": 'approval_policy = "on-failure"\n' })).toEqual(["CODEX-OPEN-SANDBOX root"]);
     expect(rules({ ".codex/rules/a.rules": 'prefix_rule(pattern=["git", "push"], decision="prompt")', "code/app/.codex/rules/b.rules": 'prefix_rule(pattern=["git", "push"])' })).toEqual([]);
     const root = home({ "cx/rules/a.rules": 'prefix_rule(pattern=["git", "push"])' });
-    expect(check(root, [], { CODEX_HOME: join(root, "cx") }).map((f) => f.path)).toEqual([join("cx", "rules", "a.rules")]);
+    expect(check(root, [], { CODEX_HOME: join(root, "cx") }).map((f) => f.path)).toEqual([posix.join("cx", "rules", "a.rules")]);
   });
 });
 

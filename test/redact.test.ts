@@ -11,6 +11,10 @@ const BASICS: [string, string, string][] = [
   ["--token and --password with a space or =", "vercel --token abc --prod; x --password=p --api-key k", "vercel --token *** --prod; x --password=*** --api-key ***"],
   ["Authorization header", 'curl -H "Authorization: Bearer eyJabc.def.ghi" -H "Authorization: token abc"', 'curl -H "Authorization: Bearer ***" -H "Authorization: token ***"'],
   ["JSON key", '{"apiKey": "abc"}', '{"apiKey": ***}'],
+  ["curl -u", "curl -s -u admin:hunter2 https://x; curl -uadmin:hunter2 x", "curl -s -u admin:*** https://x; curl -uadmin:*** x"],
+  ["curl --user, quoted", `curl --user='admin:hun ter2' x && curl --proxy-user "a:b c" y`, `curl --user='admin:***' x && curl --proxy-user "a:***" y`],
+  ["-u of other commands", "docker run -u 1000:1000 img; git log -u HEAD:file", "docker run -u 1000:1000 img; git log -u HEAD:file"],
+  ["key in a URL query", "https://m.test/a?key=AAA&b=1 x?sig=ab%2F#f", "https://m.test/a?key=***&b=1 x?sig=***#f"],
 ];
 
 // The raw value is masked, quoted or not, escaped once serialized, or cut open.

@@ -1,12 +1,12 @@
 // K002 credentials-hygiene. Machine scope: ~/.ssh, its private keys and the known credential files are
 // readable by their owner only. Repo scope: no credentials in a remote URL nor in the .npmrc, no .env
 // file tracked by git, and the effective user.email the `identities` rules expect for the repository's path.
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import type { Scope } from "../../src/catalog";
 import { kataParams } from "../../src/catalog";
-import { type Env, finding, git, list, main, read, scopeOf } from "../../src/kit";
+import { type Env, finding, git, list, main, read, realPath, scopeOf, within } from "../../src/kit";
 import { redact } from "../../src/redact";
 import type { Finding } from "../../src/run";
 
@@ -138,13 +138,12 @@ function trackedEnv(dir: string, params: Params, env: Env): Finding[] {
 }
 
 const expand = (p: string) => (p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : p);
-const real = (p: string) => (existsSync(p) ? realpathSync(p) : resolve(p));
 
-function identity(dir: string, params: Params, env: Env): Finding[] {
-  const here = real(dir);
+function identity(dir: string, params: Params, env: Env, platform: NodeJS.Platform = process.platform): Finding[] {
+  const here = realPath(dir);
   const rule = params.identities
-    .map((r) => ({ ...r, root: real(expand(r.path)) }))
-    .filter((r) => here === r.root || here.startsWith(r.root.endsWith(sep) ? r.root : r.root + sep))
+    .map((r) => ({ ...r, root: realPath(expand(r.path)) }))
+    .filter((r) => within(here, r.root, platform))
     .sort((a, b) => b.root.length - a.root.length)[0];
   if (!rule) return [];
   const email = git(dir, ["config", "user.email"], env, [0, 1]).out;

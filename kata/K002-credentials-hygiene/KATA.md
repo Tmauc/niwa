@@ -25,6 +25,6 @@
 
 **Check:** `niwa check K002`.
 
-**Apply:** by hand, following each finding's message. A secret that may have leaked must be revoked; removing it is not enough.
+**Apply:** `niwa apply K002` shows the permission changes (`path: 0644 -> 0600`) for `SSH-PERMS` and `CRED-PERMS` on Linux and macOS without reading or printing file contents; `--write` applies them via `fchmod` on descriptors opened without following links (only removing bits, never adding one), refuses symbolic links, hard links, files owned by another user, special mode bits, non-regular files and paths outside the home folder, then checks again and restores modes on failure or interruption. Pass `--repo <dir>` (or run inside a repository) to list `GIT-URL-TOKEN`, `NPMRC-TOKEN`, `ENV-TRACKED` and `IDENTITY` as by hand with their reason (a secret that may have leaked must be revoked; removing it is not enough). On Windows, nothing is written and `niwa apply K002` reports that POSIX permissions do not apply.
 
 **Limits:** POSIX permissions only (machine scope `skipped` on Windows); root `.npmrc` only; the git history is not searched (a `.env` removed but committed in the past is not seen); `~` in an `identities` path is the home folder of the user running niwa; `GIT-URL-TOKEN` does not follow an `[include]` of `.git/config`. Unreadable files and links are skipped; a git failure makes the kata `error`.

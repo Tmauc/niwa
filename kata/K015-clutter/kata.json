@@ -1,0 +1,25 @@
+{
+  "id": "K015",
+  "title": "Disk clutter: nearly full disks, tool caches, stale build folders, obsolete git worktrees, old temp leftovers",
+  "scope": "machine",
+  "readsRoots": true,
+  "check": "check.ts",
+  "params": {
+    "diskMediumPct": 90,
+    "diskHighPct": 95,
+    "minCacheMb": 256,
+    "minRepoMb": 100,
+    "minTempMb": 50,
+    "staleDays": 30,
+    "tempDays": 7
+  },
+  "paramsDoc": {
+    "diskMediumPct": "disk usage percentage above which a medium finding is reported (home or system disk)",
+    "diskHighPct": "disk usage percentage above which a high finding is reported (home or system disk)",
+    "minCacheMb": "minimum size (MB) for a tool cache or older version-manager directories to be reported",
+    "minRepoMb": "minimum total size (MB) of stale dependency/build folders in a repository to be reported",
+    "minTempMb": "minimum size (MB) for a prefix group of old temp leftovers to be reported",
+    "staleDays": "days without modification after which repository artifact folders and clean merged/inactive worktrees are reported",
+    "tempDays": "days without modification after which user-owned temp entries are counted as leftovers"
+  }
+}

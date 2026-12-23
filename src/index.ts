@@ -1,15 +1,17 @@
 // Entry point. Run it through the ./niwa launcher: a plain `bun src/index.ts` from a repository would
 // load that repository's bunfig.toml, tsconfig.json or jsconfig.json and .env (see ../niwa).
 import { existsSync } from "node:fs";
-import { availableParallelism, homedir } from "node:os";
+import { homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Kata, findKata, loadCatalog } from "./catalog";
 import { type Config, ConfigError, applyIgnores, configPath, loadConfig } from "./config";
 import { findRepos, uniqueRepos } from "./discover";
-import { HistoryError, type Run, diffExitCode, diffRuns, formatDiff, listRuns, loadRun, reportMarkdown, runsDir, saveRun } from "./history";
+import { ignoredOfRun, loadFleetSource, mergeFleet, olderRuns } from "./fleet";
+import { HistoryError, diffExitCode, diffRuns, formatDiff, listRuns, loadRun, reportMarkdown, runsDir, saveRun } from "./history";
+import { reportHtml } from "./html";
 import { clean } from "./redact";
-import { type CheckResult, type Finding, type Status, bySeverity, exitCode, plural, runApply, runCheck, skipped } from "./run";
+import { type CheckResult, CheckController, type Finding, type Status, bySeverity, defaultPoolSize, exitCode, moreFiles, plural, pool, runApply, runCheck, skipped, together } from "./run";
 
 const USAGE = `niwa: checks a machine, its agents' config and its repositories from the outside (kata).
 
@@ -20,13 +22,16 @@ const USAGE = `niwa: checks a machine, its agents' config and its repositories f
              [--save]                    saves the result in the history (stateDir)
   niwa diff [--from <run>] [--to <run>] [--json]
                                          what changed between two saved runs (the last two by default)
-  niwa report [--format md|json]         the diff of the last run, ready to publish (md by default)
-  niwa apply <kata> [--repo <dir>]       applies a kata
-             [--dry-run]                 shows what would be done
+  niwa report [--format md|json|html] [--with <dir|file>]
+                                         the diff of the last run, ready to publish (md by default); --with adds other machines
+  niwa apply <kata> [--repo <dir>]       shows the diff of the fixes niwa can make by itself (K001, K002; K005 prints commands only), writes nothing
+             [--write]                   writes them, checks again, puts everything back if the result is not the expected one
+             [--dry-run]                 same as without --write
   --config <file>                        config (else $NIWA_CONFIG, else ~/.config/niwa/config.json)
 
 "repo" kata check --repo; otherwise the current folder if it has a .git, plus the repositories found under the config roots.
 check exit codes: 0 compliant or ignored, 1 findings, 2 usage or invalid config, 3 incomplete run (error).
+apply exit codes: 0 shown or written (or nothing to fix), 1 refused or put back, 2 usage or invalid config, 3 check failed.
 diff and report exit codes: 0 nothing new, 1 new findings, 2 usage or no history, 3 last run incomplete or history unreadable.`;
 
 class UsageError extends Error {}
@@ -48,20 +53,6 @@ function repoTargets(config: Config, repo: string | undefined) {
   const named = repoTarget(repo);
   if (repo) return named ? [{ dir: named }] : [];
   return uniqueRepos([...(named ? [named] : []), ...findRepos(config.roots, config.exclude)]);
-}
-
-/** Runs the tasks, at most `size` at a time; results in the order of the tasks. */
-async function pool<T>(tasks: (() => Promise<T>)[], size: number): Promise<T[]> {
-  const out: T[] = new Array(tasks.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < tasks.length) {
-      const i = next++;
-      out[i] = await tasks[i]!();
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(size, tasks.length) }, worker));
-  return out;
 }
 
 const isMap = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -91,6 +82,9 @@ const count = (findings: Finding[]) => {
   return findings.length > 0 ? ` (${findings.length}${severities ? `: ${severities}` : ""})` : "";
 };
 
+/** Files listed for the findings not detailed, those with the most first beyond that. */
+const MAX_FILES = 10;
+
 const notDetailed = (hidden: Finding[]) => `${plural(hidden.length, "finding")} not detailed (${bySeverity(hidden)}): --verbose to see everything (--json contains them all).`;
 
 /**
@@ -100,23 +94,28 @@ const notDetailed = (hidden: Finding[]) => `${plural(hidden.length, "finding")} 
 function printResult(head: string, result: CheckResult, verbose: boolean, inKata = false): void {
   const log = (line: string) => console.log(`${inKata ? "  " : ""}${line}`);
   log(`${MARK[result.status]} ${head}${count(result.findings)}`);
-  const hidden = verbose ? [] : result.findings.filter((f) => !detailed(f));
-  if (hidden.length > 0 && !inKata) {
-    // A finding without file is counted under its rule.
-    const files = Map.groupBy(hidden, (f) => f.path ?? `(${f.rule})`);
-    log("    not detailed, by file or rule:");
-    for (const [path, list] of [...files].sort(([a], [b]) => a.localeCompare(b))) log(`      ${path}  ${list.length} (${bySeverity(list)})`);
-  }
-  for (const f of result.findings.filter((f) => !hidden.includes(f))) {
-    const where = f.path ? ` ${f.path}${f.line ? `:${f.line}` : ""}` : "";
-    log(`    ${f.rule}${f.severity ? ` [${f.severity}]` : ""}${where}  ${f.message}`);
-  }
-  if (hidden.length > 0 && !inKata) log(`    ${notDetailed(hidden)}`);
+  // Before the findings: an incomplete check says so first.
   if (result.reason) log(`    skipped: ${result.reason}`);
   if (result.error) log(`    error: ${result.error}`);
+  const hidden = verbose ? [] : result.findings.filter((f) => !detailed(f));
+  const shown = result.findings.filter((f) => !hidden.includes(f));
+  for (const { first: f, more } of verbose ? shown.map((first) => ({ first, more: 0 })) : together(shown)) {
+    const where = f.path ? ` ${f.path}${f.line ? `:${f.line}` : ""}` : "";
+    log(`    ${f.rule}${f.severity ? ` [${f.severity}]` : ""}${where}${moreFiles(more)}  ${f.message}`);
+  }
+  // After what to do first: the rest, summed up.
+  if (hidden.length > 0 && !inKata) {
+    // A finding without file is counted under its rule.
+    const files = [...Map.groupBy(hidden, (f) => f.path ?? `(${f.rule})`)].sort(([a], [b]) => a.localeCompare(b));
+    const most = files.length > MAX_FILES ? files.sort(([, a], [, b]) => b.length - a.length).slice(0, MAX_FILES) : files;
+    log("    not detailed, by file or rule:");
+    for (const [path, list] of most) log(`      ${path}  ${list.length} (${bySeverity(list)})`);
+    if (files.length > most.length) log(`      … and ${files.length - most.length} more`);
+    log(`    ${notDetailed(hidden)}`);
+  }
   for (const f of result.ignored ?? []) log(`    ignore: ${f.rule}${f.path ? ` ${f.path}` : ""}  (${f.reason})`);
   for (const i of result.expiredIgnores ?? []) {
-    log(`    ignore expired on ${i.until}, no longer applies: ${[i.rule, i.path].filter(Boolean).join(" ") || "whole kata"}  (${i.reason})`);
+    log(`    ignore expired on ${i.until}, no longer applies: ${[i.rule, i.path, i.id, i.fingerprint].filter(Boolean).join(" ") || "whole kata"}  (${i.reason})`);
   }
 }
 
@@ -145,20 +144,37 @@ function select(catalog: Kata[], ids: string[]): Kata[] {
 }
 
 async function check(kata: Kata[], config: Config, repo: string | undefined, json: boolean, verbose: boolean, save: boolean): Promise<number> {
-  const repos = kata.some((k) => k.scopes.includes("repo")) ? repoTargets(config, repo) : [];
+  const repos = kata.some((k) => k.scopes.includes("repo")) ? await repoTargets(config, repo) : [];
+  const controller = new CheckController();
+  let interrupted: NodeJS.Signals | undefined;
+  const onSignal = (sig: NodeJS.Signals) => {
+    interrupted ??= sig;
+    controller.abort(sig);
+  };
+  const onInt = () => onSignal("SIGINT");
+  const onTerm = () => onSignal("SIGTERM");
+  process.on("SIGINT", onInt);
+  process.on("SIGTERM", onTerm);
   // One task per kata and target (machine first, then each repository), run in parallel.
   const tasks = kata.flatMap((k): [Kata, () => Promise<CheckResult>][] => {
     if (config.kata[k.id]?.enabled === false) return [[k, async () => skipped(k, "disabled in the config")]];
     const params = paramsFor(k, config, repo);
     const runs: (() => Promise<CheckResult>)[] = [];
-    if (k.scopes.includes("machine")) runs.push(() => runCheck(k, homedir(), params, { scope: "machine" }));
+    if (k.scopes.includes("machine")) runs.push(() => runCheck(k, homedir(), params, { scope: "machine", controller }));
     if (k.scopes.includes("repo")) {
-      for (const r of repos) runs.push(() => runCheck(k, r.dir, params, { scope: "repo", identity: r.identity }));
+      for (const r of repos) runs.push(() => runCheck(k, r.dir, params, { scope: "repo", identity: r.identity, controller }));
       if (runs.length === 0) runs.push(async () => skipped(k, "no repository: run from a repository, pass --repo or declare roots"));
     }
     return runs.map((run) => [k, run]);
   });
-  const done = await pool(tasks.map(([, run]) => run), availableParallelism());
+  let done: CheckResult[];
+  try {
+    done = await pool(tasks.map(([, run]) => run), defaultPoolSize());
+  } finally {
+    process.off("SIGINT", onInt);
+    process.off("SIGTERM", onTerm);
+  }
+  if (interrupted) return interrupted === "SIGINT" ? 130 : 143;
   const results = done.map((r) => applyIgnores(r, config.ignore));
   if (json) console.log(JSON.stringify(results, null, 2));
   else for (const k of kata) printKata(k, results.filter((_, i) => tasks[i]![0] === k), verbose);
@@ -174,17 +190,6 @@ async function check(kata: Kata[], config: Config, repo: string | undefined, jso
   return exitCode(results);
 }
 
-/** The runs before index `at` (none when -1), newest first, loaded one at a time; stops at an unreadable one. */
-function* olderRuns(dir: string, ids: string[], at: number): Generator<Run> {
-  for (const id of ids.slice(0, Math.max(0, at)).reverse()) {
-    try {
-      yield loadRun(dir, id);
-    } catch {
-      return;
-    }
-  }
-}
-
 /** Diff of two saved runs: `to` defaults to the latest, `from` to the run before `to` (none: first run). */
 function diffOf(config: Config, fromId: string | undefined, toId: string | undefined) {
   const dir = runsDir(config.stateDir);
@@ -193,7 +198,7 @@ function diffOf(config: Config, fromId: string | undefined, toId: string | undef
   const to = loadRun(dir, toId ?? ids.at(-1)!);
   const fromName = fromId ?? ids[ids.indexOf(to.id) - 1];
   const from = fromName ? loadRun(dir, fromName) : null;
-  return diffRuns(from, to, from ? olderRuns(dir, ids, ids.indexOf(from.id)) : []);
+  return { diff: diffRuns(from, to, from ? olderRuns(dir, ids, ids.indexOf(from.id)) : []), to };
 }
 
 function usage(message: string): never {
@@ -208,10 +213,12 @@ async function main(): Promise<number> {
       json: { type: "boolean", default: false },
       verbose: { type: "boolean", short: "v", default: false },
       "dry-run": { type: "boolean", default: false },
+      write: { type: "boolean", default: false },
       save: { type: "boolean", default: false },
       from: { type: "string" },
       to: { type: "string" },
       format: { type: "string" },
+      with: { type: "string", multiple: true },
       config: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -223,7 +230,14 @@ async function main(): Promise<number> {
   }
   const catalog = loadCatalog();
   if (command === "list") {
-    for (const kata of catalog) console.log(`${kata.id}  [${kata.scopes.join("+")}]  ${kata.title}${kata.apply ? "" : "  (guided apply)"}`);
+    for (const kata of catalog) {
+      const note = !kata.apply
+        ? "  (fixes by hand: see its KATA.md)"
+        : kata.applyMode === "commands"
+          ? "  (niwa apply: prints commands to run by hand, no --write)"
+          : "  (niwa apply: mechanical fixes, the rest by hand)";
+      console.log(`${kata.id}  [${kata.scopes.join("+")}]  ${kata.title}${note}`);
+    }
     return 0;
   }
   const where = configPath(values.config);
@@ -240,25 +254,37 @@ async function main(): Promise<number> {
       return check(select(catalog, rest), config, values.repo, values.json, values.verbose, values.save);
     case "diff": {
       if (rest.length > 0) usage("niwa diff [--from <run>] [--to <run>] [--json]");
-      const diff = diffOf(config, values.from, values.to);
+      const { diff } = diffOf(config, values.from, values.to);
       console.log(values.json ? JSON.stringify(diff, null, 2) : formatDiff(diff));
       return diffExitCode(diff);
     }
     case "report": {
       // --json is --format json, as for check and diff.
       const format = values.format ?? (values.json ? "json" : "md");
-      if (rest.length > 0 || !["md", "json"].includes(format) || (values.json && format !== "json")) usage("niwa report [--format md|json]");
-      const diff = diffOf(config, undefined, undefined);
+      if (rest.length > 0 || !["md", "json", "html"].includes(format) || (values.json && format !== "json")) usage("niwa report [--format md|json|html] [--with <dir|file>]");
+      const local = diffOf(config, undefined, undefined);
+      const { diff, ignored } = values.with?.length
+        ? mergeFleet([{ source: "local", local: true, diff: local.diff, to: local.to }, ...values.with.map((p) => loadFleetSource(resolve(CALLED_FROM, p)))])
+        : { diff: local.diff, ignored: ignoredOfRun(local.to) };
       const guides = new Map(catalog.map((k) => [k.id, relative(join(import.meta.dir, ".."), join(k.dir, "KATA.md"))]));
-      console.log(format === "json" ? JSON.stringify(diff, null, 2) : reportMarkdown(diff, (id) => guides.get(id)));
+      const out =
+        format === "json"
+          ? JSON.stringify(diff, null, 2)
+          : format === "html"
+            ? reportHtml(diff, (id) => guides.get(id), ignored)
+            : reportMarkdown(diff, (id) => guides.get(id));
+      console.log(out);
       return diffExitCode(diff);
     }
     case "apply": {
       if (rest.length !== 1) usage("niwa apply <kata>");
       const [kata] = select(catalog, rest);
       if (!kata?.apply) usage(`${kata?.id} has no apply script: see its KATA.md`);
+      if (values.write && values["dry-run"]) usage("--write and --dry-run: choose one");
+      if (values.write && kata.applyMode === "commands") usage(`${kata.id} apply only prints commands: --write is not accepted`);
+      if (config.kata[kata.id]?.enabled === false) usage(`${kata.id} is disabled in the config`);
       const target = targetFor(kata, values.repo) ?? usage("no repository: pass --repo");
-      return runApply(kata, target, values["dry-run"], paramsFor(kata, config, values.repo));
+      return runApply(kata, target, values.write, paramsFor(kata, config, values.repo), config.ignore);
     }
     default:
       return usage(command ? `unknown command: ${command}` : "missing command");

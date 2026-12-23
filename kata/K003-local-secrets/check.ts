@@ -1,14 +1,15 @@
 // K003 local-secrets. Repo scope: a thin wrapper around gitleaks (when installed) on the files git
-// sees in the working tree (tracked, and untracked not ignored), secrets redacted by gitleaks itself. Machine scope: the active kubectl context, gcloud
+// sees in the working tree (tracked, and untracked not ignored); the secrets themselves never leave this script (see fingerprinter). Machine scope: the active kubectl context, gcloud
 // configuration and aws profile must not point to production (a word of productionPatterns).
 // What the commands may run: gitleaks reads the repository's .gitleaks.toml and .gitleaksignore
 // (regular expressions and allowlists: they can hide that repository's own findings, never run
-// anything), does not follow symbolic links, and writes only its report, in a private temporary
-// folder, where the files it reads are linked (see visibleTree). `kubectl config current-context` only reads the kubeconfig: no server contacted, so no
+// anything), does not follow symbolic links, and sends its report through a private pipe.
+// Only the input tree uses a temporary folder (see visibleTree). `kubectl config current-context` only reads the kubeconfig: no server contacted, so no
 // credential plugin (users[].exec) runs. gcloud and aws are never run: their files are read.
+import { scryptSync } from "node:crypto";
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Scope } from "../../src/catalog";
 import { kataParams } from "../../src/catalog";
 import { type Env, type Outcome, finding, git, lstat, main, read, realPath, rel, run, scopeOf, which, within } from "../../src/kit";
@@ -20,7 +21,25 @@ export interface Params {
 
 export const DEFAULTS = kataParams<Params>(import.meta.dir);
 
-type Leak = { RuleID?: string; Description?: string; File?: string; StartLine?: number; Fingerprint?: string };
+type Leak = { RuleID?: string; Description?: string; File?: string; StartLine?: number; Fingerprint?: string; Secret?: string };
+
+/** Beyond, the findings have no fingerprint (an ignore cannot name them one by one): ~40 ms each, within the runner's 60 s. */
+const MAX_FINGERPRINTS = 100;
+
+/**
+ * Which secret a finding is about, for an ignore to cover that one and not the next. It is shown in
+ * reports, so it must not give a weak secret away: scrypt makes each guess slow, the salt (rule and
+ * path) rules out precomputed tables, and only 24 bits are kept: whatever the computing power, many
+ * candidates share them, and a new secret has one chance in 16 million to be covered by an old ignore.
+ */
+function fingerprinter(): (rule: string, path: string, secret: string) => string | undefined {
+  const known = new Map<string, string>();
+  return (rule, path, secret) => {
+    const key = [rule, path, secret].join("\0");
+    if (!known.has(key) && known.size < MAX_FINGERPRINTS) known.set(key, scryptSync(secret, `niwa K003\0${rule}\0${path}`, 3).toString("hex"));
+    return known.get(key);
+  };
+}
 
 /**
  * The files git sees in the working tree (tracked, and untracked not ignored: never node_modules,
@@ -32,14 +51,26 @@ type Leak = { RuleID?: string; Description?: string; File?: string; StartLine?: 
  * that cannot be linked or copied is passed over in silence, as an unreadable file is everywhere.
  */
 function visibleTree(dir: string, into: string, env: Env): void {
-  // ponytail: one link per file, ~15 s for 42k files on a loaded machine; such a repository may still pass niwa's 60 s only when run alone. Scan the subfolders holding nothing ignored as wholes if it matters.
   const realDir = realpathSync(dir);
   const made = new Set<string>();
+  const realDirs = new Map<string, string>();
+  const parentReal = (parent: string) => {
+    let cached = realDirs.get(parent);
+    if (cached === undefined) {
+      cached = realPath(parent);
+      realDirs.set(parent, cached);
+    }
+    return cached;
+  };
   for (const path of new Set(git(dir, ["ls-files", "-z", "-co", "--exclude-standard"], env).out.split("\0").filter(Boolean))) {
     if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) continue;
     const from = join(dir, path);
-    const real = realPath(from);
-        if (!within(real, realDir) || lstat(from)?.isSymbolicLink() || !lstat(real)?.isFile()) continue;
+    const dirReal = parentReal(dirname(from));
+    if (!within(dirReal, realDir)) continue;
+    const fromStat = lstat(from);
+    if (!fromStat || fromStat.isSymbolicLink() || !fromStat.isFile()) continue;
+    const real = join(dirReal, basename(from));
+    if (!within(real, realDir)) continue;
     const to = join(into, path);
     if (!within(to, into)) continue;
     try {
@@ -49,7 +80,7 @@ function visibleTree(dir: string, into: string, env: Env): void {
       }
       linkSync(real, to);
     } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "EXDEV") continue; // EEXIST: a case collision, already linked
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") continue; // EEXIST: a case collision, already linked
       try {
         copyFileSync(real, to);
       } catch {
@@ -59,37 +90,68 @@ function visibleTree(dir: string, into: string, env: Env): void {
   }
 }
 
-function gitleaks(dir: string, env: Env): Outcome {
-  if (!which("gitleaks", env)) return { skip: "gitleaks missing: install it (brew install gitleaks, or a release from https://github.com/gitleaks/gitleaks) to search repositories for secrets" };
+function isLeak(value: unknown): value is Leak {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const leak = value as Leak;
+  return typeof leak.RuleID === "string" && typeof leak.File === "string"
+    && [leak.Secret, leak.Description, leak.Fingerprint].every((v) => v === undefined || typeof v === "string")
+    && (leak.StartLine === undefined || Number.isInteger(leak.StartLine));
+}
+
+/** Never save or echo the report, including on parse errors and process failure. */
+function leaksOf(dir: string, env: Env): { path: string; leak: Leak }[] {
   const out = mkdtempSync(join(tmpdir(), "niwa-gitleaks-"));
-  const report = join(out, "report.json");
   const tree = join(out, "tree");
+  const cleanup = () => rmSync(out, { recursive: true, force: true });
+  const onInt = () => {
+    cleanup();
+    process.exit(130);
+  };
+  const onTerm = () => {
+    cleanup();
+    process.exit(143);
+  };
+  process.on("SIGINT", onInt);
+  process.on("SIGTERM", onTerm);
   try {
     mkdirSync(tree);
     visibleTree(dir, tree, env);
     // Run from the tree on ".": paths and fingerprints (.gitleaksignore) relative to the repository, as in it.
-    const r = run("gitleaks", ["dir", ".", "--no-banner", "--redact", "--exit-code", "0", "--log-level", "error", "--report-format", "json", "--report-path", report], env, { timeout: 50_000, cwd: tree });
+    const r = run("gitleaks", ["dir", ".", "--no-banner", "--exit-code", "0", "--log-level", "error", "--report-format", "json", "--report-path", "-"], env, { timeout: 50_000, cwd: tree, maxBuffer: 16 * 1024 * 1024 });
     if (!r) throw new Error("gitleaks not found");
-    if (r.code === null) throw new Error("gitleaks: timeout exceeded (50 s) on this repository");
+    if (r.code === null) throw new Error("gitleaks: process killed, timeout (50 s) or output limit (16 MB) exceeded");
     if (r.code !== 0) throw new Error(`gitleaks failed (exit ${r.code}): gitleaks 8.19 or newer expected (dir command)`);
-    // No leak may be written as [], null (a nil Go slice) or nothing at all.
-    const text = read(report)?.trim();
+    const text = r.out.trim();
+    if (!text) throw new Error("gitleaks: empty report (JSON on stdout expected)");
     let leaks: unknown;
     try {
-      leaks = JSON.parse(text || "[]") ?? [];
+      leaks = JSON.parse(text) ?? [];
     } catch {
       throw new Error("gitleaks: unreadable JSON report");
     }
-    if (!Array.isArray(leaks)) throw new Error("gitleaks: unexpected report (list expected)");
-    return (leaks as Leak[]).map((l) => {
-      const path = rel(tree, resolve(tree, l.File ?? ""));
-      return finding("SECRET", "high",
-        `probable secret (gitleaks ${l.RuleID}: ${l.Description ?? ""}): remove it from the file and read it from the environment; if it was committed or shared, revoke it. False positive: add "${l.Fingerprint ?? ""}" to .gitleaksignore.`,
-        path, l.RuleID ?? "?", l.StartLine);
-    });
+    if (!Array.isArray(leaks) || !leaks.every(isLeak)) throw new Error("gitleaks: unexpected report (list of findings expected)");
+    return leaks.map((leak) => ({ path: rel(tree, resolve(tree, leak.File ?? "")), leak }));
   } finally {
-    rmSync(out, { recursive: true, force: true });
+    process.off("SIGINT", onInt);
+    process.off("SIGTERM", onTerm);
+    cleanup();
   }
+}
+
+function gitleaks(dir: string, env: Env): Outcome {
+  if (!which("gitleaks", env)) return { skip: "gitleaks missing: install it (brew install gitleaks, or a release from https://github.com/gitleaks/gitleaks) to search repositories for secrets" };
+  const fingerprint = fingerprinter();
+  return leaksOf(dir, env).map(({ path, leak: l }) => {
+    const mask = (text: string) => l.Secret ? text.replaceAll(l.Secret, "***") : text;
+    const id = l.RuleID ?? "?";
+    const print = l.Secret ? fingerprint(id, path, l.Secret) : undefined;
+    return {
+      ...finding("SECRET", "high",
+        `probable secret (gitleaks ${mask(id)}: ${mask(l.Description ?? "")}): remove it from the file and read it from the environment; if it was committed or shared, revoke it. False positive: add "${mask(l.Fingerprint ?? "")}" to .gitleaksignore${print ? `, or ignore fingerprint ${print} in the niwa config` : ""}.`,
+        mask(path), mask(id), l.StartLine),
+      ...(print ? { fingerprint: print } : {}),
+    };
+  });
 }
 
 /** A pattern as a whole word: no letter or digit before it, no letter after it (prod01 and eu-prod1 are production, products is not). */

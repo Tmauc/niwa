@@ -1,7 +1,7 @@
 // Linux paths of niwa: pure functions and mocked Linux environments tested on every OS, real Linux behavior on Linux only.
 import { describe, expect, test } from "bun:test";
 import { DEFAULTS, check, isRootEncrypted, openSsListeners, parseSshdConfig } from "../kata/K005-os-baseline/check";
-import { tempDir, tree } from "./helpers";
+import { WINDOWS, tempDir, tree } from "./helpers";
 
 const LINUX = process.platform === "linux";
 
@@ -94,7 +94,7 @@ describe("K005 Linux parsers", () => {
     ).toBe(false);
     expect(
       isRootEncrypted(JSON.stringify({ blockdevices: [{ name: "zpool", type: "part", fstype: "zfs_member", mountpoint: "/" }] })),
-    ).toBe(true);
+    ).toBeUndefined();
     expect(isRootEncrypted(JSON.stringify({ blockdevices: [] }))).toBeUndefined();
     expect(isRootEncrypted("not json")).toBeUndefined();
   });
@@ -120,7 +120,8 @@ describe("K005 Linux parsers", () => {
   });
 });
 
-describe("K005 on Linux", () => {
+// Its fake commands are shell scripts, which Windows does not start.
+describe.skipIf(WINDOWS)("K005 on Linux", () => {
   const vmBaseRoot = () =>
     tree(tempDir(), {
       "sys/module/apparmor/parameters/enabled": "Y\n",
@@ -161,7 +162,7 @@ describe("K005 on Linux", () => {
     expect(JSON.stringify(findings)).toContain("ENABLED=no");
     expect(JSON.stringify(findings)).toContain("sudo ufw allow OpenSSH");
     // allowedListeners silences explicitly permitted ports
-    expect(rules(check({ allowedListeners: ["t3:3773", "unknown process:22"] }, { PATH: path }, "linux", root))).toEqual(["FIREWALL"]);
+    expect(rules(check({ ...DEFAULTS, allowedListeners: ["t3:3773", "unknown process:22"] }, { PATH: path }, "linux", root))).toEqual(["FIREWALL"]);
   });
 
   test("firewalld or nftables active satisfies FIREWALL without UFW", () => {
@@ -243,7 +244,7 @@ describe("K005 on Linux", () => {
     const out = check();
     if (Array.isArray(out)) {
       for (const f of out) {
-        expect(["DISK-ENCRYPTION", "MAC", "FIREWALL", "SSH-PASSWORD", "SSH-ROOT", "OPEN-PORT"]).toContain(f.rule);
+        expect(["DISK-ENCRYPTION", "MAC", "FIREWALL", "SSH-PASSWORD", "SSH-ROOT", "PRIVILEGED-GROUP", "SUDO-NOPASSWD", "UNREAD", "OPEN-PORT"]).toContain(f.rule);
       }
     } else {
       expect(out).toMatchObject({ skip: expect.any(String) });

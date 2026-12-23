@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import type { Kata, Scope } from "./catalog";
 import type { Ignore } from "./config";
@@ -19,6 +20,8 @@ export interface Finding {
   severity?: Severity;
   /** Tells apart findings sharing rule and path, stably (an action, a setting, package@version). */
   id?: string;
+  /** Tells apart the content behind equal ids (which secret), without revealing it. Not part of the key; an ignore may require it. */
+  fingerprint?: string;
 }
 
 /** "1 finding", "2 findings". */
@@ -30,6 +33,18 @@ export const bySeverity = (findings: Finding[]) =>
     .filter(([, n]) => n > 0)
     .map(([s, n]) => `${s} ${n}`)
     .join(", ");
+
+/**
+ * The same thing to do in several files of a target (one vulnerable package, twelve lockfiles) once: findings
+ * equal but for their path, told apart by an id. In the order of their first one, `more` counting the others.
+ */
+export function together<T extends Finding & { key: string }>(findings: T[]): { first: T; more: number }[] {
+  const groups = Map.groupBy(findings, (f) => (!f.id || f.path === undefined ? f.key : JSON.stringify([f.key.split("|").toSpliced(3, 1), f.severity, f.message])));
+  return [...groups.values()].map((list) => ({ first: list[0]!, more: list.length - 1 }));
+}
+
+/** " (+2 more files)", "" when alone. */
+export const moreFiles = (n: number) => (n > 0 ? ` (+${plural(n, "more file")})` : "");
 
 export type Status = "ok" | "findings" | "skipped" | "error";
 
@@ -45,6 +60,11 @@ export interface CheckResult {
   perimeter?: string;
   status: Status;
   findings: (Finding & { key: string })[];
+  /**
+   * For a check whose target holds parts it may read or not (K013: the repositories of a facts file):
+   * the parts read, each a prefix of the finding paths. A finding gone with its part is not a fix.
+   */
+  covered?: string[];
   reason?: string;
   error?: string;
   /** Findings an active ignore of the config covers, with its reason. */
@@ -54,6 +74,64 @@ export interface CheckResult {
 }
 
 const TIMEOUT_MS = 60_000;
+/** Cap worker count so multi-threaded tools (gitleaks) do not thrash CPU or RAM on large hosts. */
+const MAX_POOL = 8;
+
+export const defaultPoolSize = (cpus = availableParallelism()): number => Math.max(1, Math.min(cpus, MAX_POOL));
+
+/** Runs the tasks, at most `size` at a time; results in the order of the tasks. */
+export async function pool<T>(tasks: (() => Promise<T>)[], size: number): Promise<T[]> {
+  if (tasks.length === 0) return [];
+  const limit = Math.max(1, Math.min(Math.floor(size) || 1, tasks.length));
+  const out: T[] = new Array(tasks.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < tasks.length) {
+      const i = next++;
+      out[i] = await tasks[i]!();
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, worker));
+  return out;
+}
+
+/** Kills a process and, on POSIX when detached, its entire process group (children like gitleaks or git). */
+function killTree(proc: ReturnType<typeof Bun.spawn>, signal: NodeJS.Signals): void {
+  if (process.platform !== "win32" && proc.pid) {
+    try {
+      process.kill(-proc.pid, signal);
+      return;
+    } catch {
+      // Group already exited; fall back to direct kill if needed.
+    }
+  }
+  try {
+    proc.kill(signal);
+  } catch {
+    // Already exited.
+  }
+}
+
+/** Active check processes, killed together on SIGINT/SIGTERM. */
+export class CheckController {
+  private readonly procs = new Set<ReturnType<typeof Bun.spawn>>();
+  aborted = false;
+
+  track(proc: ReturnType<typeof Bun.spawn>): () => void {
+    this.procs.add(proc);
+    if (this.aborted) killTree(proc, "SIGTERM");
+    return () => this.procs.delete(proc);
+  }
+
+  abort(signal: NodeJS.Signals = "SIGTERM"): void {
+    if (this.aborted) {
+      for (const proc of this.procs) killTree(proc, "SIGKILL");
+      return;
+    }
+    this.aborted = true;
+    for (const proc of this.procs) killTree(proc, signal);
+  }
+}
 
 /** niwa's own Bun config: passed explicitly, so the bunfig.toml of the current folder (an untrusted repository) is never loaded. */
 export const BUNFIG = join(import.meta.dir, "..", "bunfig.toml");
@@ -74,6 +152,7 @@ const sanitize = (f: Finding): Finding => ({
   message: clean(f.message),
   ...(f.path !== undefined ? { path: clean(f.path, 300) } : {}),
   ...(f.id !== undefined ? { id: clean(f.id, 200) } : {}),
+  ...(f.fingerprint !== undefined ? { fingerprint: clean(f.fingerprint, 100) } : {}),
 });
 
 /**
@@ -107,13 +186,15 @@ function isFinding(value: unknown): value is Finding {
     (f.path === undefined || typeof f.path === "string") &&
     (f.line === undefined || Number.isInteger(f.line)) &&
     (f.severity === undefined || SEVERITIES.includes(f.severity as Severity)) &&
-    (f.id === undefined || typeof f.id === "string")
+    (f.id === undefined || typeof f.id === "string") &&
+    (f.fingerprint === undefined || typeof f.fingerprint === "string")
   );
 }
 
 /**
  * Turns a check script's exit code and stdout into a result. Contract: exit 0 and stdout is
- * either an array of findings or {"skip": "reason"}. Anything else is an error, never "ok".
+ * an array of findings, {"skip": "reason"}, or {"findings", "covered", "error"?}: the parts of the target
+ * read, and an error when some could not be, the findings of the others kept. Anything else is an error, never "ok".
  */
 export function interpret(kata: string, target: string, identity: string, code: number | null, stdout: string, stderr: string): CheckResult {
   const base = { kata, target, identity, findings: [] };
@@ -125,9 +206,17 @@ export function interpret(kata: string, target: string, identity: string, code: 
   } catch {
     return error(`unreadable output (JSON expected): ${clean(stdout, 200)}`);
   }
-  if (Array.isArray(parsed) && parsed.every(isFinding)) {
-    const findings = numbered(identity, kata, parsed.map(sanitize));
-    return { ...base, status: findings.length > 0 ? "findings" : "ok", findings };
+  const done = (list: Finding[], covered?: string[], why?: string): CheckResult => {
+    const findings = numbered(identity, kata, list.map(sanitize));
+    const status = why !== undefined ? "error" : findings.length > 0 ? "findings" : "ok";
+    return { ...base, status, findings, ...(covered ? { covered: covered.map((c) => clean(c, 300)) } : {}), ...(why !== undefined ? { error: clean(why) } : {}) };
+  };
+  const findings = (v: unknown): v is Finding[] => Array.isArray(v) && v.every(isFinding);
+  if (findings(parsed)) return done(parsed);
+  const part = (parsed ?? {}) as { findings?: unknown; covered?: unknown; error?: unknown };
+  const isText = (v: unknown) => typeof v === "string";
+  if (findings(part.findings) && Array.isArray(part.covered) && part.covered.every(isText) && (part.error === undefined || isText(part.error))) {
+    return done(part.findings, part.covered as string[], part.error as string | undefined);
   }
   const skip = (parsed as { skip?: unknown } | null)?.skip;
   if (!Array.isArray(parsed) && typeof skip === "string") return { ...base, status: "skipped", reason: clean(skip) };
@@ -178,10 +267,16 @@ export async function runCheck(
   kata: Kata,
   target: string,
   params: Record<string, unknown> = kata.params,
-  { scope = kata.scopes[0]!, identity: known }: { scope?: Scope; identity?: Identity } = {},
+  {
+    scope = kata.scopes[0]!,
+    identity: known,
+    timeoutMs = TIMEOUT_MS,
+    controller,
+  }: { scope?: Scope; identity?: Identity; timeoutMs?: number; controller?: CheckController } = {},
 ): Promise<CheckResult> {
   const part = { scope, perimeter: perimeter(kata, params) };
   const fail = (error: string): CheckResult => ({ kata: kata.id, target, identity: null, ...part, status: "error", findings: [], error: clean(error) });
+  if (controller?.aborted) return fail("interrupted");
   if (!existsSync(target) || !statSync(target).isDirectory()) return fail(`missing target: ${target}`);
   if (scope === "repo" && !existsSync(join(target, ".git"))) return fail(`not a git repository: ${target}`);
   let identity: Identity;
@@ -191,10 +286,45 @@ export async function runCheck(
     return fail((error as Error).message);
   }
   if ("skip" in identity) return { kata: kata.id, target, identity: null, ...part, status: "skipped", findings: [], reason: identity.skip };
-  const proc = Bun.spawn([...scriptCommand(kata.check), target], { cwd: kata.dir, stdout: "pipe", stderr: "pipe", timeout: TIMEOUT_MS, env: scriptEnv(params, scope) });
-  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-  await proc.exited;
-  return { ...interpret(kata.id, target, identity.id, proc.signalCode ? null : proc.exitCode, stdout, stderr), ...part, label: clean(identity.label, 200) };
+  if (controller?.aborted) return fail("interrupted");
+  const start = () =>
+    Bun.spawn([...scriptCommand(kata.check), target], {
+      cwd: kata.dir,
+      stdout: "pipe",
+      stderr: "pipe",
+      detached: process.platform !== "win32",
+      env: scriptEnv(params, scope),
+    });
+  let proc: ReturnType<typeof start>;
+  try {
+    proc = start();
+  } catch (error) {
+    // Thrown, it would lose the results of every other check and leave their processes running.
+    return fail(`cannot start: ${(error as Error).message}`);
+  }
+  const untrack = controller?.track(proc);
+  let timedOut = false;
+  let forceTimer: ReturnType<typeof setTimeout> | undefined;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    killTree(proc, "SIGTERM");
+    // Give the script a brief moment to clean up temporary directories (K003) before SIGKILL.
+    forceTimer = setTimeout(() => killTree(proc, "SIGKILL"), 2_000);
+    forceTimer.unref();
+  }, timeoutMs);
+  timer.unref();
+  try {
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    await proc.exited;
+    const code = timedOut || proc.signalCode ? null : proc.exitCode;
+    return { ...interpret(kata.id, target, identity.id, code, stdout, stderr), ...part, label: clean(identity.label, 200) };
+  } finally {
+    clearTimeout(timer);
+    if (forceTimer) clearTimeout(forceTimer);
+    // The script is gone; what is left of its group ignored the signal.
+    if (timedOut || controller?.aborted) killTree(proc, "SIGKILL");
+    untrack?.();
+  }
 }
 
 export const skipped = (kata: Kata, reason: string): CheckResult => ({ kata: kata.id, target: null, identity: null, status: "skipped", findings: [], reason });
@@ -205,10 +335,27 @@ export function exitCode(results: CheckResult[]): number {
   return results.some((r) => r.status === "findings") ? 1 : 0;
 }
 
-/** Apply contract: the script gets the target, plus --dry-run when asked, and NIWA_PARAMS; output goes to the terminal. */
-export async function runApply(kata: Kata, target: string, dryRun: boolean, params: Record<string, unknown> = kata.params): Promise<number> {
+/**
+ * Apply contract: the script gets the target, then --write or --dry-run (always one of them: a script
+ * writes only on --write), NIWA_PARAMS, and the ignores of the config as JSON in NIWA_IGNORES, so that
+ * it leaves alone what they cover; output goes to the terminal.
+ */
+export async function runApply(kata: Kata, target: string, write: boolean, params: Record<string, unknown> = kata.params, ignores: Ignore[] = []): Promise<number> {
   if (!kata.apply) throw new Error(`${kata.id} has no apply script: see its KATA.md.`);
-  const args = dryRun ? [target, "--dry-run"] : [target];
-  const proc = Bun.spawn([...scriptCommand(kata.apply), ...args], { cwd: kata.dir, stdout: "inherit", stderr: "inherit", env: scriptEnv(params, kata.scopes[0]!) });
-  return proc.exited;
+  const proc = Bun.spawn([...scriptCommand(kata.apply), target, write ? "--write" : "--dry-run"], {
+    cwd: kata.dir,
+    stdout: "inherit",
+    stderr: "inherit",
+    env: { ...scriptEnv(params, kata.scopes[0]!), NIWA_IGNORES: JSON.stringify(ignores) },
+  });
+  const interrupt = () => proc.kill("SIGINT");
+  const terminate = () => proc.kill("SIGTERM");
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", terminate);
+  try {
+    return await proc.exited;
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
+  }
 }

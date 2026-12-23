@@ -1,0 +1,16 @@
+{
+  "id": "K018",
+  "title": "Backups: backup tool configured, last success age, failed scheduled jobs, same-disk snapshots or local repositories (Linux, macOS, Windows)",
+  "scope": "machine",
+  "check": "check.ts",
+  "params": {
+    "maxAgeDays": 7,
+    "highAgeDays": 30,
+    "backedUpElsewhere": ""
+  },
+  "paramsDoc": {
+    "maxAgeDays": "days since the last proven successful backup before reporting medium",
+    "highAgeDays": "days since the last proven successful backup before reporting high (must be greater than or equal to maxAgeDays)",
+    "backedUpElsewhere": "text naming an external backup (hypervisor snapshot, server backup): replaces the missing-tool finding when no local tool is detected"
+  }
+}

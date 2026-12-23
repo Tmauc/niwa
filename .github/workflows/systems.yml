@@ -1,0 +1,81 @@
+# The required checks run on TanStack Source, on Linux. This one is the proof for the systems the
+# maintainers cannot run by hand: the tests, then the machine kata for real, on macOS and Windows too.
+name: Systems
+on:
+  push:
+    # try/ branches: a run on the three systems without a pull request.
+    branches: [main, "try/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: systems-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun x tsc --noEmit
+      # Starting a process takes several times longer on Windows: 5 s a test is the limit of Bun, not a promise of niwa.
+      - run: bun test --timeout 60000
+      # Exit 0 or 1 (findings) is a check that worked; 3 is a kata in error on this system.
+      - name: Machine kata, for real
+        # Even after a failed test: each run on a system nobody has at hand must tell as much as it can.
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          launcher=./niwa
+          if [ "$RUNNER_OS" = Windows ]; then launcher=./niwa.cmd; fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          out="$tmp/results.json"
+          err="$tmp/stderr.log"
+          code=0
+          start=$(date +%s)
+          "$launcher" check K002 K005 K006 K007 K008 K011 K012 K014 K015 K016 K017 K018 --json >"$out" 2>"$err" || code=$?
+          elapsed=$(( $(date +%s) - start ))
+          echo "exit $code (${elapsed}s)"
+          if [ -s "$err" ]; then
+            echo "::group::stderr"
+            cat "$err"
+            echo "::endgroup::"
+          fi
+          if [ -s "$out" ]; then
+            cat "$out" | bun -e '
+              const esc = (s) => String(s).replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+              const results = JSON.parse(await new Response(Bun.stdin.stream()).text());
+              for (const r of results) {
+                const counts = {};
+                for (const f of r.findings ?? []) counts[f.severity ?? "unrated"] = (counts[f.severity ?? "unrated"] ?? 0) + 1;
+                const detail = Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(", ") || "none";
+                const who = `${r.kata} [${r.scope ?? "-"}]`.padEnd(16);
+                const label = r.label ? ` ${r.label}` : "";
+                const tail = r.error ? `error: ${r.error}` : r.reason ? `skipped: ${r.reason}` : detail;
+                console.log(`${who} ${r.status.padEnd(8)} ${tail}${label ? `  (${label.trim()})` : ""}`);
+                if (r.status === "error") console.log(`::error title=${r.kata} [${r.scope ?? "-"}]::${esc(r.error ?? "error")}`);
+              }
+              for (const r of results) {
+                console.log(`::group::${r.kata} [${r.scope ?? "-"}]${r.label ? ` ${r.label}` : ""} (${r.status})`);
+                if (r.error) console.log(`  error: ${r.error}`);
+                if (r.reason) console.log(`  skipped: ${r.reason}`);
+                for (const f of r.findings ?? []) console.log(`  ${f.rule} [${f.severity ?? "unrated"}]${f.path ? ` ${f.path}` : ""}  ${f.message}`);
+                console.log("::endgroup::");
+              }
+            ' || { echo "::error::failed to parse JSON output"; head -n 50 "$out"; }
+          else
+            echo "::error::empty stdout from $launcher"
+          fi
+          [ "$code" -le 1 ]

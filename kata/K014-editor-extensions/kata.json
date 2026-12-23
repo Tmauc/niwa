@@ -1,0 +1,14 @@
+{
+  "id": "K014",
+  "title": "Editor extensions and settings: malware, VSIX, deprecated, auto-approve, folderOpen tasks, devcontainer initializeCommand",
+  "scope": ["machine", "repo"],
+  "check": "check.ts",
+  "params": {
+    "factsFile": "",
+    "maxAgeHours": 48
+  },
+  "paramsDoc": {
+    "factsFile": "facts file written by ido (with editorExtensions from ido collect --editors), absolute or starting with ~/. Not set: $XDG_STATE_HOME/ido/facts.json (~/.local/state/ido/facts.json)",
+    "maxAgeHours": "editor extension list older than this is an error: it no longer says anything about today"
+  }
+}

@@ -3,10 +3,16 @@
   "title": "System baseline: macOS (FileVault, SIP, Gatekeeper, firewall), Linux (LUKS, AppArmor/SELinux, firewall, SSH), Windows (BitLocker, Defender, firewall), open ports",
   "scope": "machine",
   "check": "check.ts",
+  "apply": "apply.ts",
+  "applyMode": "commands",
   "params": {
-    "allowedListeners": ["ControlCenter", "rapportd", "sharingd", "svchost:135", "svchost:7680", "svchost:49664-65535", "lsass:49664-65535", "wininit:49664-65535", "services:49664-65535", "spoolsv:49664-65535"]
+    "allowedListeners": ["ControlCenter", "rapportd", "sharingd", "svchost:135", "svchost:7680", "svchost:49664-65535", "lsass:49664-65535", "wininit:49664-65535", "services:49664-65535", "spoolsv:49664-65535"],
+    "allowedPrivilegedGroups": [],
+    "allowPasswordlessSudo": false
   },
   "paramsDoc": {
-    "allowedListeners": "allowed network listeners: a process name (all its listeners), process:port or process:first-last (a port range). By default, macOS services (AirPlay receiver, Continuity, sharing) and Windows system processes on their RPC ports only (endpoint mapper 135, dynamic RPC 49664-65535, Delivery Optimization 7680): never svchost as a whole, which also hosts Remote Desktop (3389). Replaces the default list"
+    "allowedListeners": "allowed network listeners: a process name (all its listeners), process:port or process:first-last (a port range). By default, macOS services (AirPlay receiver, Continuity, sharing) and Windows system processes on their RPC ports only (endpoint mapper 135, dynamic RPC 49664-65535, Delivery Optimization 7680): never svchost as a whole, which also hosts Remote Desktop (3389). Replaces the default list",
+    "allowedPrivilegedGroups": "Linux root-equivalent groups accepted for the current user (e.g. \"docker\", \"lxd\", \"incus-admin\", \"disk\", \"libvirt\"). Replaces the default list",
+    "allowPasswordlessSudo": "accept passwordless sudo rules found in readable /etc/sudoers or /etc/sudoers.d files (Linux)"
   }
 }

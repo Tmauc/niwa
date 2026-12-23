@@ -1,0 +1,16 @@
+{
+  "id": "K013",
+  "title": "Dependency health: malware, vulnerabilities, fresh, withdrawn, deprecated or outdated packages (facts from ido)",
+  "scope": "machine",
+  "check": "check.ts",
+  "params": {
+    "factsFile": "",
+    "maxAgeHours": 48,
+    "minReleaseAgeDays": 7
+  },
+  "paramsDoc": {
+    "factsFile": "facts file written by ido, absolute or starting with ~/. Not set: $XDG_STATE_HOME/ido/facts.json (~/.local/state/ido/facts.json), and a missing file is then a skip. Set: a missing file is an error",
+    "maxAgeHours": "facts older than this are an error: they no longer say anything about today",
+    "minReleaseAgeDays": "a version published less than this many days before the facts were generated is reported (DEP-FRESH), never proposed as a newer major (DEP-MAJOR), and triggers DEP-FRESH-DEPENDENCY when an unrelated new dependency is younger"
+  }
+}

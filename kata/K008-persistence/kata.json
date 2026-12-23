@@ -1,0 +1,12 @@
+{
+  "id": "K008",
+  "title": "Persistence: what starts by itself (cron, systemd, launchd, Run keys, scheduled tasks), downloads run by a shell profile, preloaded libraries",
+  "scope": "machine",
+  "check": "check.ts",
+  "params": {
+    "approved": []
+  },
+  "paramsDoc": {
+    "approved": "entries you know, by the id of their finding (name and fingerprint of the command): a changed command has another fingerprint, so it is reported again"
+  }
+}

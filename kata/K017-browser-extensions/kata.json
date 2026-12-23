@@ -1,0 +1,8 @@
+{
+  "id": "K017",
+  "title": "Browser extensions: broad access with powerful permissions, sideloads, policy-forced, obsolete manifests",
+  "scope": "machine",
+  "check": "check.ts",
+  "params": {},
+  "paramsDoc": {}
+}

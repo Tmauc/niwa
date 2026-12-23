@@ -3,6 +3,7 @@
   "title": "Hardened install baseline (pnpm, Bun, uv, Docker, GitHub Actions)",
   "scope": "repo",
   "check": "check.ts",
+  "apply": "apply.ts",
   "params": {
     "minReleaseAgeDays": 7,
     "checks": ["js", "python", "docker", "ci", "dependabot"]
