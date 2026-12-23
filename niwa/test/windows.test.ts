@@ -160,6 +160,8 @@ describe("K005 on Windows", () => {
   test.skipIf(WINDOWS)("Windows PowerShell failing or printing anything but JSON is an error, never a silent pass", () => {
     const fake = (body: string) => ({ PATH: tree(tempDir(), { powershell: `#!/bin/sh\n${body}\n` }) });
     expect(powershell("", fake("echo '{\"a\":1}'"))).toEqual({ a: 1 });
+    // Started from PowerShell 7, its module path would hide Get-Acl from Windows PowerShell.
+    expect(powershell("", { ...fake(`echo "{\\"a\\":\\"$PSModulePath\\"}"`), PSModulePath: "C:/7/Modules" })).toEqual({ a: "" });
     expect(() => powershell("", fake("echo not json"))).toThrow(/unreadable output.*not json/);
     expect(() => powershell("", fake("echo 'token=s3cr3tvalue' >&2; exit 3"))).toThrow(/exit 3.*token=\*\*\*/);
   });

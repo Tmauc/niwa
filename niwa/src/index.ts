@@ -77,7 +77,7 @@ function paramsFor(kata: Kata, config: Config, repo: string | undefined): Record
 /** Detailed by default: critical and high; medium and low only with --verbose, else summed up. */
 const detailed = (f: Finding) => f.severity === undefined || f.severity === "critical" || f.severity === "high";
 
-const MARK: Record<Status, string> = { ok: "✓", findings: "✗", skipped: "-", error: "!" };
+const MARK: Record<Status, string> = { ok: "✓", findings: "!", skipped: "-", error: "✗" };
 const count = (findings: Finding[]) => {
   const severities = bySeverity(findings);
   return findings.length > 0 ? ` (${findings.length}${severities ? `: ${severities}` : ""})` : "";
@@ -141,6 +141,49 @@ function printKata(kata: Kata, results: CheckResult[], verbose: boolean): void {
   for (const [reason, list] of Map.groupBy(results.filter((r) => r.status === "skipped" && !shown.includes(r)), (r) => r.reason ?? "")) console.log(`    ${list.length} skipped: ${reason}`);
 }
 
+/** The subject of a kata, without the list of what it covers. */
+const subject = (kata: Kata) => `${kata.id} ${kata.title.split(": ")[0]!.replace(/ \(.*\)$/, "")}`;
+
+/**
+ * Several kata at once, for a person: what could not be checked, what to do first, then one line per kata. A finding is
+ * not a failure of niwa, and reads as such. The rest is one command away: a single kata, or --verbose.
+ */
+function printOverview(runs: { kata: Kata; results: CheckResult[] }[]): void {
+  const section = (title: string, lines: string[]) => lines.length > 0 && console.log(`${title}\n${lines.map((l) => `  ${l}`).join("\n")}\n`);
+  const all = runs.flatMap(({ kata, results }) => results.map((result) => ({ kata, result })));
+  const findings = all.flatMap(({ kata, result }) => result.findings.map((f) => ({ kata, result, f })));
+  const first = findings.filter(({ f }) => detailed(f));
+  const broken = all.filter(({ result }) => result.status === "error");
+
+  section("Could not be checked (an error, not a pass):", broken.map(({ kata, result }) => `${subject(kata)}${result.label ? `, ${result.label}` : ""}: ${result.error}`));
+  const rank = (f: Finding) => (f.severity === "critical" ? 0 : f.severity === "high" ? 1 : 2);
+  const groups = [...Map.groupBy(first, ({ kata, result, f }) => [kata.id, result.target, f.rule, f.path].join("\0")).values()].sort(([a], [b]) => rank(a!.f) - rank(b!.f));
+  section("To look at first:", groups.map((list) => {
+    const { kata, result, f } = list[0]!;
+    const where = [result.scope === "repo" ? result.label : undefined, f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : undefined].filter(Boolean).join(" ");
+    const more = list.length > 1 ? `\n      and ${list.length - 1} more like it: niwa check ${kata.id}` : "";
+    return `[${f.severity ?? "unrated"}] ${kata.id} ${f.rule}${where ? `  ${where}` : ""}\n      ${f.message}${more}`;
+  }));
+  const rest = runs.map(({ kata, results }) => ({ kata, list: results.flatMap((r) => r.findings.filter((f) => !detailed(f))) })).filter(({ list }) => list.length > 0);
+  const width = Math.max(0, ...rest.map(({ kata }) => subject(kata).length));
+  section("Less urgent:", rest.map(({ kata, list }) => `${subject(kata).padEnd(width)}  ${bySeverity(list)}`));
+  const quiet = (status: Status) => runs.filter(({ results }) => results.every((r) => r.status === status || r.status === "skipped") && results.some((r) => r.status === status));
+  section("Nothing to report:", quiet("ok").map(({ kata }) => subject(kata)));
+  section("Skipped:", quiet("skipped").map(({ kata, results }) => `${subject(kata)}: ${results[0]!.reason}`));
+  section("Ignores that expired, and no longer apply:", all.flatMap(({ kata, result }) =>
+    (result.expiredIgnores ?? []).map((i) => `${kata.id} ${[i.rule, i.path, i.id, i.fingerprint].filter(Boolean).join(" ") || "whole kata"}, on ${i.until}  (${i.reason})`)));
+
+  const ignored = all.reduce((n, { result }) => n + (result.ignored?.length ?? 0), 0);
+  const original = all.reduce((n, { result }) => n + (result.original?.count ?? 0), 0);
+  console.log([
+    broken.length > 0 ? `${plural(broken.length, "check")} did not finish.` : "Every check ran to its end.",
+    findings.length > 0 ? `${plural(findings.length, "finding")}: ${bySeverity(findings.map(({ f }) => f))}.` : "No finding.",
+    ...(ignored > 0 ? [`${ignored} ignored by your config.`] : []),
+    ...(original > 0 ? [`${original} more in the original of your forks, not yours to fix.`] : []),
+  ].join(" "));
+  if (findings.length > 0) console.log("Details of one line: niwa check K004 --verbose. All of them: niwa check --verbose.");
+}
+
 function select(catalog: Kata[], ids: string[]): Kata[] {
   return ids.length > 0 ? ids.map((id) => findKata(catalog, id) ?? usage(`unknown kata: ${id}`)) : catalog;
 }
@@ -184,7 +227,11 @@ async function check(kata: Kata[], config: Config, repo: string | undefined, jso
   if (interrupted) return interrupted === "SIGINT" ? 130 : 143;
   const results = done.map((r) => applyIgnores(r, config.ignore));
   if (json) console.log(JSON.stringify(results, null, 2));
-  else for (const k of kata) printKata(k, results.filter((_, i) => tasks[i]![0] === k), verbose);
+  else {
+    const runs = kata.map((k) => ({ kata: k, results: results.filter((_, i) => tasks[i]![0] === k) }));
+    if (runs.length > 1 && !verbose) printOverview(runs);
+    else for (const r of runs) printKata(r.kata, r.results, verbose);
+  }
   if (save) {
     const dir = runsDir(config.stateDir);
     try {
