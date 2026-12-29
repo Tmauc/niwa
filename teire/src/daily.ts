@@ -29,6 +29,8 @@ export interface Daily {
   pullRequests: PullRequest[];
   /** Pull requests left for the next runs, a few being tested each day: known work, not a hole in the reading. */
   waiting: number;
+  /** The same ones by name, the oldest first; `days` since the pull request was opened. */
+  waitingList?: { repo: string; number: number; url: string; days?: number }[];
   /** Drafts opened by `teire propose` and not merged yet. */
   proposals?: { repo: string; number: number; url: string }[];
   report: string | null;
@@ -179,8 +181,8 @@ export async function daily(o: Options, env: Env, checkPr: typeof prCheck = prCh
         return [{ repo, kata, findings: list.length, keys }];
       }).sort((a, b) => b.findings - a.findings);
 
-    const { pullRequests, waiting, proposals } = o.github ? await dependabot(o, { owner, lang, dir, receipts, env, online, missing, say, save }, checkPr) : { pullRequests: [], waiting: 0, proposals: [] };
-    const result: Omit<Daily, "summary"> = { date: new Date().toISOString(), missing, baseline: report.from === null, open, new: report.new.length, resolved: report.resolved.length, urgent, lots: ready, pullRequests, waiting, proposals, report: page };
+    const { pullRequests, waiting, waitingList, proposals } = o.github ? await dependabot(o, { owner, lang, dir, receipts, env, online, missing, say, save }, checkPr) : { pullRequests: [], waiting: 0, waitingList: [], proposals: [] };
+    const result: Omit<Daily, "summary"> = { date: new Date().toISOString(), missing, baseline: report.from === null, open, new: report.new.length, resolved: report.resolved.length, urgent, lots: ready, pullRequests, waiting, waitingList, proposals, report: page };
     const done = { ...result, summary: summarize(result, lang) };
     save("last.json", JSON.stringify(done, null, 2) + "\n");
     return done;
@@ -193,8 +195,8 @@ export async function daily(o: Options, env: Env, checkPr: typeof prCheck = prCh
 
 interface Run { owner: string; lang: Lang; dir: string; receipts: string; env: Env; online: Env; missing: string[]; say: (t: string) => string; save: (name: string, content: string) => string }
 
-/** Open Dependabot pull requests, each head tested once in the sandbox, those not seen yet first. */
-async function dependabot(o: Options, run: Run, checkPr: typeof prCheck): Promise<Required<Pick<Daily, "pullRequests" | "waiting" | "proposals">>> {
+/** Open Dependabot pull requests, each head tested once in the sandbox, those never tried first, then the least recently tried. */
+async function dependabot(o: Options, run: Run, checkPr: typeof prCheck): Promise<Required<Pick<Daily, "pullRequests" | "waiting" | "waitingList" | "proposals">>> {
   const m = MESSAGES[run.lang].missing, owner = run.owner;
   const gh = async (...args: string[]): Promise<unknown> => {
     const r = await execute(["gh", ...args], run.dir, run.online, 60_000, 16_000_000);
@@ -253,13 +255,13 @@ async function dependabot(o: Options, run: Run, checkPr: typeof prCheck): Promis
     }
     if (mine.length === LIMIT) run.missing.push(m.proposalLimit(LIMIT));
   } catch (error) { run.missing.push(m.dependabot(run.say(String(error)))); }
-  let found: { number: number; title: string; url: string; repository: { name: string } }[];
+  let found: { number: number; title: string; url: string; repository: { name: string }; createdAt?: string }[];
   try {
-    found = await gh("search", "prs", "--owner", owner, "--state", "open", "--author", "app/dependabot", "--archived=false", "--limit", String(LIMIT), "--json", "number,title,url,repository") as typeof found;
+    found = await gh("search", "prs", "--owner", owner, "--state", "open", "--author", "app/dependabot", "--archived=false", "--limit", String(LIMIT), "--json", "number,title,url,repository,createdAt") as typeof found;
   } catch (error) {
     const why = m.dependabot(run.say(String(error)));
     if (!run.missing.includes(why)) run.missing.push(why);
-    return { pullRequests: [], waiting: 0, proposals };
+    return { pullRequests: [], waiting: 0, waitingList: [], proposals };
   }
   if (found.length === LIMIT) run.missing.push(m.dependabotLimit(LIMIT));
   // 2: a pull request whose checks proved nothing is no longer a "pass".
@@ -270,16 +272,34 @@ async function dependabot(o: Options, run: Run, checkPr: typeof prCheck): Promis
     const raw = JSON.parse(readFileSync(join(run.dir, "prs.json"), "utf8"));
     if (raw && typeof raw === "object" && !Array.isArray(raw)) seen = raw;
   } catch { /* First run, or an unreadable cache: test them again. */ }
-  const kept: Record<string, CachedPr> = {}, out: PullRequest[] = [], stop = Date.now() + o.prBudgetMs;
-  let tested = 0, waiting = 0;
-  for (let i = 0; i < found.length; i++) {
-    if (Date.now() > stop) { waiting += found.length - i; break; }
-    const pr = found[i]!;
-    const repo = pr.repository?.name, id = `${repo ?? "?"}#${pr.number}`;
-    if (typeof repo !== "string" || !REPO.test(repo) || !Number.isSafeInteger(pr.number) || pr.number <= 0) {
-      run.missing.push(m.invalidPr(run.say(id)));
-      continue;
-    }
+  const fresh = (e: CachedPr | undefined): e is CachedPr => {
+    const age = e && typeof e.at === "string" ? Date.now() - Date.parse(e.at) : NaN;
+    return !!e && e.version === CACHE_VERSION && VALID_VERDICTS.has(e.verdict) && age >= 0 && age < CACHE_TTL_MS;
+  };
+  const kept: Record<string, CachedPr> = {}, out: PullRequest[] = [], waiting: typeof found = [], stop = Date.now() + o.prBudgetMs;
+  const idOf = (pr: typeof found[number]) => `${pr.repository.name}#${pr.number}`;
+  const created = (pr: typeof found[number]) => Date.parse(pr.createdAt ?? "") || 0;
+  const valid = found.filter(pr => {
+    const repo = pr.repository?.name;
+    if (typeof repo === "string" && REPO.test(repo) && Number.isSafeInteger(pr.number) && pr.number > 0) return true;
+    run.missing.push(m.invalidPr(run.say(`${repo ?? "?"}#${pr.number}`)));
+    return false;
+  });
+  // Remembered for as long as the pull request is open, even expired: forgotten, it would pass for never tried.
+  for (const id of valid.map(idOf)) if (seen[id]) kept[id] = seen[id];
+  const tried = (pr: typeof found[number]) => {
+    const at = Date.parse(seen[idOf(pr)]?.at ?? "");
+    return at <= Date.now() ? at : 0;
+  };
+  const queue = valid.sort((a, b) => tried(a) - tried(b) || created(a) - created(b));
+  // Cached verdicts cost no test: read first, so that the time budget does not drop them.
+  const cached = new Set(queue.filter(pr => fresh(seen[idOf(pr)])));
+  const list = [...cached, ...queue.filter(pr => !cached.has(pr))];
+  let tested = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (Date.now() > stop) { waiting.push(...list.slice(i)); break; }
+    const pr = list[i]!;
+    const repo = pr.repository.name, id = idOf(pr);
     try {
       const detail = await gh("api", `repos/${owner}/${repo}/pulls/${pr.number}`) as {
         state?: string; draft?: boolean; user?: { login?: string; type?: string }; head?: { sha?: string }; commits?: number; mergeable_state?: string;
@@ -310,25 +330,38 @@ async function dependabot(o: Options, run: Run, checkPr: typeof prCheck): Promis
       }
       const github = await checksOf(repo, sha, detail.mergeable_state);
       const prev = seen[id];
-      const prevAge = prev && typeof prev.at === "string" ? Date.now() - Date.parse(prev.at) : NaN;
-      const cacheValid = prev && prev.version === CACHE_VERSION && prev.head === sha && VALID_VERDICTS.has(prev.verdict) && Number.isFinite(prevAge) && prevAge >= 0 && prevAge < CACHE_TTL_MS;
+      const cacheValid = fresh(prev) && prev.head === sha;
       let verdict: PrReceipt["verdict"] | undefined = cacheValid ? prev.verdict : undefined;
-      const cachedAt = cacheValid ? prev.at : new Date().toISOString();
+      const at = cacheValid ? prev.at : new Date().toISOString();
       if (!verdict) {
-        if (tested >= o.maxPrs || Date.now() > stop) { waiting++; continue; }
+        // The head moved since the cached verdict: it waits for its turn like the others.
+        if (cached.delete(pr)) {
+          let next = i + 1;
+          while (next < list.length && (cached.has(list[next]!) || queue.indexOf(list[next]!) < queue.indexOf(pr))) next++;
+          list.splice(next, 0, pr);
+          continue;
+        }
+        if (tested >= o.maxPrs || Date.now() > stop) { waiting.push(pr); continue; }
         tested++;
+        // Written before the test: one that fails, or takes the run down with it, goes to the back of the queue too.
+        kept[id] = { head: sha, verdict: "blocked", version: CACHE_VERSION, at };
+        run.save("prs.json", JSON.stringify(kept, null, 2) + "\n");
         const receipt = await checkPr({ repo, pr: pr.number, commands: [], out: join(run.receipts, `${repo}-${pr.number}.json`), timeoutMs: 600_000 }, run.env);
         verdict = receipt.verdict;
         // The head may have moved between the two calls: what was tested is what counts, and only that.
-        if (receipt.head !== sha) { waiting++; continue; }
+        if (receipt.head !== sha) { waiting.push(pr); continue; }
       }
-      // A blocked sandbox says nothing about the PR: try again next time.
-      if (verdict !== "blocked") kept[id] = { head: sha, verdict, version: CACHE_VERSION, at: cachedAt };
+      // A blocked sandbox says nothing about the PR: "blocked" is never reused, only its date orders the queue.
+      kept[id] = { head: sha, verdict, version: CACHE_VERSION, at };
       out.push({ repo, number: pr.number, title: run.say(pr.title), url: `https://github.com/${owner}/${repo}/pull/${pr.number}`, head: sha, local: verdict, github, advice: advise(verdict, github) });
     } catch (error) { run.missing.push(m.prError(id, run.say(String(error)))); }
   }
   run.save("prs.json", JSON.stringify(kept, null, 2) + "\n");
-  return { pullRequests: out, waiting, proposals };
+  const waitingList = waiting.sort((a, b) => created(a) - created(b)).map(pr => ({
+    repo: pr.repository.name, number: pr.number, url: `https://github.com/${owner}/${pr.repository.name}/pull/${pr.number}`,
+    ...(created(pr) ? { days: Math.max(0, Math.floor((Date.now() - created(pr)) / 86_400_000)) } : {}),
+  }));
+  return { pullRequests: out, waiting: waiting.length, waitingList, proposals };
 }
 
 /** Short text for the reader. Messages quote audited files: data for the reader, in code spans, never formatting. */
@@ -354,7 +387,7 @@ export function summarize(d: Omit<Daily, "summary">, lang: Lang = "en"): string 
     if (groups.length > 5) out.push(c.otherTopics(groups.length - 5));
   }
   const pr = (a: PullRequest["advice"]) => d.pullRequests.filter(p => p.advice === a);
-  const prList = (items: { repo: string; number: number; url: string }[], max = 10) => `${items.slice(0, max).map(p => `[${p.repo}#${p.number}](${p.url})`).join(", ")}${items.length > max ? c.otherPrs(items.length - max) : ""}`;
+  const prList = (items: { repo: string; number: number; url: string; days?: number }[], max = 10) => `${items.slice(0, max).map(p => `[${p.repo}#${p.number}](${p.url})${p.days === undefined ? "" : ` (${c.age(p.days)})`}`).join(", ")}${items.length > max ? c.otherPrs(items.length - max) : ""}`;
   if (d.proposals?.length) out.push("", t.proposals(prList(d.proposals, 20)));
   if (pr("merge").length) out.push("", t.readyToMerge(prList(pr("merge"))));
   const blind = d.pullRequests.filter(p => p.github === "unreadable" && p.local === "pass");
@@ -362,7 +395,7 @@ export function summarize(d: Omit<Daily, "summary">, lang: Lang = "en"): string 
   const split = d.pullRequests.filter(p => p.local === "fail" && p.github === "green");
   if (split.length) out.push("", t.greenOnGithubFailingHere(prList(split)));
   if (pr("failing").length) out.push("", t.failingPrs(prList(pr("failing"))));
-  if (d.waiting) out.push("", t.waitingPrs(d.waiting));
+  if (d.waiting) out.push("", t.waitingPrs(d.waiting, prList(d.waitingList ?? [])));
   if (d.lots.length) out.push("", t.fixableWithoutAgent(d.lots.slice(0, 5).map(l => `${l.repo} (${formatCount(l.findings, c.finding)} ${l.kata})`).join(", ")));
   if (d.report) out.push("", t.fullReport(code(d.report, 300)));
   return out.join("\n");

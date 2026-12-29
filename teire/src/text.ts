@@ -14,6 +14,7 @@ export interface Messages {
     newFinding: [string, string];
     resolvedFinding: [string, string];
     waitingPr: [string, string];
+    age: (days: number) => string;
   };
   missing: {
     ido: (code: string, detail: string) => string;
@@ -48,7 +49,7 @@ export interface Messages {
     greenOnGithubFailingHere: (list: string) => string;
     failingPrs: (list: string) => string;
     proposals: (list: string) => string;
-    waitingPrs: (n: number) => string;
+    waitingPrs: (n: number, list: string) => string;
     fixableWithoutAgent: (items: string) => string;
     fullReport: (path: string) => string;
   };
@@ -103,6 +104,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       newFinding: ["new", "new"],
       resolvedFinding: ["resolved", "resolved"],
       waitingPr: ["PR remains", "PRs remain"],
+      age: n => `${n} ${n === 1 ? "day" : "days"}`,
     },
     missing: {
       ido: (code, detail) => `packages (ido, exit ${code}): ${detail}`,
@@ -137,7 +139,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       greenOnGithubFailingHere: list => `**PRs green on GitHub but failing locally** (no network, busy machine, or real defect): ${list}`,
       failingPrs: list => `**Failing PRs**: ${list}`,
       proposals: list => `**Security fixes to review** (drafts opened by teire, some findings above end once they are merged): ${list}`,
-      waitingPrs: n => `${plural(n, ["PR remains", "PRs remain"])} to test in upcoming runs.`,
+      waitingPrs: (n, list) => `${plural(n, ["PR remains", "PRs remain"])} to test in upcoming runs${list ? `: ${list}` : "."}`,
       fixableWithoutAgent: items => `**Fixable without an agent**: ${items}`,
       fullReport: path => `Full report: ${path}`,
     },
@@ -188,6 +190,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       newFinding: ["nouveau", "nouveaux"],
       resolvedFinding: ["réglé", "réglés"],
       waitingPr: ["PR reste", "PR restent"],
+      age: n => plural(n, ["jour", "jours"]),
     },
     missing: {
       ido: (code, detail) => `paquets (ido, code ${code}) : ${detail}`,
@@ -222,7 +225,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       greenOnGithubFailingHere: list => `**PR vertes sur GitHub mais en échec ici** (réseau coupé, machine chargée ou vrai défaut) : ${list}`,
       failingPrs: list => `**PR en échec** : ${list}`,
       proposals: list => `**Corrections de sécurité à relire** (brouillons ouverts par teire ; les fusionner règle une partie des constats) : ${list}`,
-      waitingPrs: n => `${plural(n, ["PR reste", "PR restent"])} à tester aux prochains passages.`,
+      waitingPrs: (n, list) => `${plural(n, ["PR reste", "PR restent"])} à tester aux prochains passages${list ? ` : ${list}` : "."}`,
       fixableWithoutAgent: items => `**Corrigeable sans IA** : ${items}`,
       fullReport: path => `Rapport complet : ${path}`,
     },
