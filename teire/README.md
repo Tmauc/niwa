@@ -113,6 +113,8 @@ Re-verify the lot, read approval events via `approvalCommand`, require an owner 
 ### `daily`
 Run `niwa check --save`, generate JSON and HTML reports, build key files for mechanical fixes, and (with `--github`) run `ido collect --settings` and test open Dependabot PRs once per commit. Prints a summary in `config.lang` (or full JSON with `--json`).
 
+At most `--max-prs` PRs are tested per run: first those never tried, oldest first, then the least recently tried. A verdict is reused for 7 days while the head does not move; those left waiting are named in the summary with their age.
+
 ```sh
 GH_TOKEN=<read-only-token> ./teire/teire daily --github --max-prs 10
 ```
