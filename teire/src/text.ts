@@ -25,6 +25,7 @@ export interface Messages {
     htmlReport: (detail: string) => string;
     truncated: string;
     niwaList: (detail: string) => string;
+    applyPreview: (lot: string, detail: string) => string;
     dependabot: (detail: string) => string;
     dependabotLimit: (limit: number) => string;
     proposalLimit: (limit: number) => string;
@@ -46,6 +47,7 @@ export interface Messages {
     otherPlaces: (n: number) => string;
     readyToMerge: (list: string) => string;
     unreadableChecks: (list: string) => string;
+    noChecks: (list: string) => string;
     greenOnGithubFailingHere: (list: string) => string;
     failingPrs: (list: string) => string;
     proposals: (list: string) => string;
@@ -115,6 +117,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       htmlReport: detail => `HTML report: ${detail}`,
       truncated: "truncated",
       niwaList: detail => `niwa list: ${detail}`,
+      applyPreview: (lot, detail) => `preview of the fixes of ${lot}: ${detail}`,
       dependabot: detail => `Dependabot PRs: ${detail}`,
       dependabotLimit: limit => `Dependabot PRs: more than ${limit}, the rest were not read`,
       proposalLimit: limit => `teire's own PRs: more than ${limit}, the rest were not read`,
@@ -136,6 +139,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       otherPlaces: n => ` and ${plural(n, ["other place", "other places"])}`,
       readyToMerge: list => `**PRs ready to merge**: ${list}`,
       unreadableChecks: list => `**PRs passing locally, check on GitHub**: ${list}. The token cannot read checks there: add read permissions for Actions and Commit statuses.`,
+      noChecks: list => `**PRs passing locally, with no check on GitHub**: ${list}. Read the change before merging.`,
       greenOnGithubFailingHere: list => `**PRs green on GitHub but failing locally** (no network, busy machine, or real defect): ${list}`,
       failingPrs: list => `**Failing PRs**: ${list}`,
       proposals: list => `**Security fixes to review** (drafts opened by teire, some findings above end once they are merged): ${list}`,
@@ -201,6 +205,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       htmlReport: detail => `rapport HTML : ${detail}`,
       truncated: "tronqué",
       niwaList: detail => `niwa list : ${detail}`,
+      applyPreview: (lot, detail) => `aperçu des corrections de ${lot} : ${detail}`,
       dependabot: detail => `PR Dependabot : ${detail}`,
       dependabotLimit: limit => `PR Dependabot : plus de ${limit}, les suivantes ne sont pas lues`,
       proposalLimit: limit => `PR de teire : plus de ${limit}, les suivantes ne sont pas lues`,
@@ -222,6 +227,7 @@ export const MESSAGES: Record<Lang, Messages> = {
       otherPlaces: n => ` et ${plural(n, ["autre endroit", "autres endroits"])}`,
       readyToMerge: list => `**PR prêtes à fusionner** : ${list}`,
       unreadableChecks: list => `**PR qui passent ici, à vérifier sur GitHub** : ${list}. Le jeton ne peut pas y lire les contrôles : ajoute-lui les droits de lecture « Actions » et « Commit statuses ».`,
+      noChecks: list => `**PR qui passent ici, sans aucun contrôle sur GitHub** : ${list}. Lis le changement avant de fusionner.`,
       greenOnGithubFailingHere: list => `**PR vertes sur GitHub mais en échec ici** (réseau coupé, machine chargée ou vrai défaut) : ${list}`,
       failingPrs: list => `**PR en échec** : ${list}`,
       proposals: list => `**Corrections de sécurité à relire** (brouillons ouverts par teire ; les fusionner règle une partie des constats) : ${list}`,

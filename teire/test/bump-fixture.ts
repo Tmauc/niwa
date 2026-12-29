@@ -11,9 +11,10 @@ import { TEST_NIWA, TEST_OWNER, writeTeireConfig } from "./config-fixture";
 
 export const REAL_NIWA = TEST_NIWA;
 export const CAN_RUN = Boolean(REAL_NIWA && existsSync(REAL_NIWA)) && process.platform === "linux" && findBwrap(process.env) !== null;
-const NOW = Date.parse("2026-12-23T00:00:00.000Z");
+// The real clock: niwa refuses facts older than 24 hours, whatever the test says.
+const NOW = Date.now();
 const OLD = "2026-10-01T00:00:00.000Z";
-export const FRESH = "2026-12-21T00:00:00.000Z";
+export const FRESH = new Date(NOW - 2 * 86_400_000).toISOString();
 
 const dirs: string[] = [];
 const servers: { stop: (force?: boolean) => void }[] = [];

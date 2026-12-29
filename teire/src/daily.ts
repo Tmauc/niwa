@@ -50,10 +50,11 @@ export function advise(local: PullRequest["local"], github: PullRequest["github"
   if (local === "fail" || github === "red") return "failing";
   if (github === "pending") return "wait";
   if (github === "unreadable") return "check by hand";
-  return local === "pass" || (local === "no-check" && github === "green") ? "merge" : "check by hand";
+  // A pass here with no check at all on GitHub proves less than "ready" says: someone looks first.
+  return github === "green" && (local === "pass" || local === "no-check") ? "merge" : "check by hand";
 }
 
-interface NiwaResult { kata: string; scope?: string; status: string; reason?: string }
+interface NiwaResult { kata: string; scope?: string; status: string; reason?: string; identity?: string | null; target?: string | null }
 /** What a machine without the thing to check is expected to say. A missing tool or missing facts are not in there. */
 const EXPECTED_SKIP = /^(?:disabled in the config|no repository|application container|image-based system)|nothing (?:to check|niwa knows how to read)|not applicable|no (?:cloud context|kubectl)/;
 
@@ -149,7 +150,8 @@ export async function daily(o: Options, env: Env, checkPr: typeof prCheck = prCh
     if (report.to?.id !== saved) throw new Error(`niwa report returned a different run (${report.to?.id ?? "unknown"}) than saved (${saved})`);
     for (const e of report.errors) missing.push(`${e.kata}${e.label ? ` (${e.label})` : ""}: ${say(e.error)}`);
     if (report.incomplete && !report.errors.length) missing.push(m.missing.incomplete);
-    missing.push(...skippedWhole(JSON.parse(check.stdout) as NiwaResult[], o.github).map(([kata, reason]) => m.missing.skipped(kata, say(reason))));
+    const rows = JSON.parse(check.stdout) as NiwaResult[];
+    missing.push(...skippedWhole(rows, o.github).map(([kata, reason]) => m.missing.skipped(kata, say(reason))));
     if (report.notRechecked.length) missing.push(m.missing.notRechecked(report.notRechecked.length));
     const html = await execute([niwa, "report", "--format", "html"], dir, local, 120_000, 64_000_000);
     const page = [0, 1, 3].includes(html.code ?? -1) && !html.truncated && html.stdout.startsWith("<!DOCTYPE html>") ? save("report.html", html.stdout) : null;
@@ -168,18 +170,26 @@ export async function daily(o: Options, env: Env, checkPr: typeof prCheck = prCh
     if (list.code !== 0 || list.truncated) missing.push(m.missing.niwaList(list.truncated ? m.missing.truncated : say(list.stderr) || m.missing.code(list.code === null ? m.missing.noCode : String(list.code))));
     const fixable = list.code === 0 && !list.truncated ? list.stdout.split(/\r?\n/).filter(l => l.includes("(niwa apply:")).map(l => l.slice(0, 4)) : [];
     const ownerPrefix = `github.com/${owner.toLowerCase()}/`;
-    const ready = [...Map.groupBy(all.filter(f => {
+    const groups = Map.groupBy(all.filter(f => {
       if (!fixable.includes(f.kata) || !f.identity) return false;
       const parts = f.identity.toLowerCase().split("/");
       return parts.length === 3 && f.identity.toLowerCase().startsWith(ownerPrefix);
-    }), f => `${f.identity!.split("/")[2]}\0${f.kata}`)]
-      .flatMap(([id, list]) => {
-        const [repo, kata] = id.split("\0") as [string, string];
-        if (!REPO.test(repo)) return [];
-        const keys = join(lots, `${repo}-${kata}.txt`);
-        writeFileSync(keys, list.map(f => f.key).join("\n") + "\n", { mode: 0o600 });
-        return [{ repo, kata, findings: list.length, keys }];
-      }).sort((a, b) => b.findings - a.findings);
+    }), f => `${f.identity!.split("/")[2]}\0${f.kata}`);
+    const ready: Daily["lots"] = [];
+    for (const [id, list] of groups) {
+      const [repo, kata] = id.split("\0") as [string, string];
+      if (!REPO.test(repo)) continue;
+      // `niwa list` speaks of the kata as a whole. Only the preview, which writes nothing, tells how many of these findings it really fixes.
+      const target = rows.find(r => r.kata === kata && r.identity === list[0]!.identity)?.target;
+      const preview = target ? await execute([niwa, "apply", kata, "--repo", target], dir, local, 120_000, 16_000_000) : null;
+      const count = /, (\d+) niwa can fix, \d+ by hand/.exec(preview?.stdout.split("\n", 1)[0] ?? "")?.[1];
+      if (count === undefined) { missing.push(m.missing.applyPreview(`${repo} ${kata}`, say(preview?.stderr ?? "") || m.missing.stopped)); continue; }
+      if (count === "0") continue;
+      const keys = join(lots, `${repo}-${kata}.txt`);
+      writeFileSync(keys, list.map(f => f.key).join("\n") + "\n", { mode: 0o600 });
+      ready.push({ repo, kata, findings: Number(count), keys });
+    }
+    ready.sort((a, b) => b.findings - a.findings);
 
     const { pullRequests, waiting, waitingList, proposals } = o.github ? await dependabot(o, { owner, lang, dir, receipts, env, online, missing, say, save }, checkPr) : { pullRequests: [], waiting: 0, waitingList: [], proposals: [] };
     const result: Omit<Daily, "summary"> = { date: new Date().toISOString(), missing, baseline: report.from === null, open, new: report.new.length, resolved: report.resolved.length, urgent, lots: ready, pullRequests, waiting, waitingList, proposals, report: page };
@@ -392,6 +402,8 @@ export function summarize(d: Omit<Daily, "summary">, lang: Lang = "en"): string 
   if (pr("merge").length) out.push("", t.readyToMerge(prList(pr("merge"))));
   const blind = d.pullRequests.filter(p => p.github === "unreadable" && p.local === "pass");
   if (blind.length) out.push("", t.unreadableChecks(prList(blind)));
+  const unchecked = d.pullRequests.filter(p => p.github === "none" && p.local === "pass");
+  if (unchecked.length) out.push("", t.noChecks(prList(unchecked)));
   const split = d.pullRequests.filter(p => p.local === "fail" && p.github === "green");
   if (split.length) out.push("", t.greenOnGithubFailingHere(prList(split)));
   if (pr("failing").length) out.push("", t.failingPrs(prList(pr("failing"))));

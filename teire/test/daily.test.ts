@@ -177,7 +177,7 @@ test("a kata that checked nothing is said, unless the machine explains it", () =
 
 test("advice: a failure anywhere wins, and nothing is ready without a proof", () => {
   expect(advise("pass", "red")).toBe("failing"); expect(advise("fail", "green")).toBe("check by hand"); expect(advise("fail", "none")).toBe("failing");
-  expect(advise("pass", "pending")).toBe("wait"); expect(advise("pass", "none")).toBe("merge");
+  expect(advise("pass", "pending")).toBe("wait"); expect(advise("pass", "none")).toBe("check by hand"); expect(advise("pass", "green")).toBe("merge");
   expect(advise("no-check", "none")).toBe("check by hand"); expect(advise("no-check", "green")).toBe("merge");
 });
 

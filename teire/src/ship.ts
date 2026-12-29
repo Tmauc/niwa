@@ -89,6 +89,8 @@ export async function prepare(p: { item: number; origin: string; keysFile: strin
   const { config: teireConfig } = loadConfig(env);
   const dir = lotDir(env, p.item);
   if (existsSync(join(dir, "lot.json"))) throw new Error(`Lot ${p.item} already prepared in ${dir}`);
+  const config = envValue(env, "NIWA_CONFIG") || join(envValue(env, "XDG_CONFIG_HOME") || join(callerHome(env), ".config"), "niwa/config.json");
+  if (!existsSync(config)) throw new Error(`niwa has no config at ${config}: a lot freezes it. Create it, or set NIWA_CONFIG`);
   const git = (...args: string[]) => sh(["git", "-C", p.origin, ...args], p.origin, env);
   const repo = ownerRepo(await git("remote", "get-url", "origin"), teireConfig.owner);
   if (!repo) throw new Error(`The origin remote is not a ${teireConfig.owner} GitHub repository`);
@@ -96,7 +98,6 @@ export async function prepare(p: { item: number; origin: string; keysFile: strin
   const defaultBranch = (await git("symbolic-ref", "--short", "refs/remotes/origin/HEAD")).replace(/^origin\//, "");
   const base = await git("rev-parse", `origin/${defaultBranch}`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const config = envValue(env, "NIWA_CONFIG") || join(envValue(env, "XDG_CONFIG_HOME") || join(callerHome(env), ".config"), "niwa/config.json");
   copyFileSync(config, join(dir, "niwa.json")); chmodSync(join(dir, "niwa.json"), privateMode(true));
   copyFileSync(p.keysFile, join(dir, "keys.txt")); chmodSync(join(dir, "keys.txt"), privateMode(true));
   const lot: Lot = { version: 1, item: p.item, origin: p.origin, repo, defaultBranch, base, commands: p.commands, createdAt: new Date().toISOString() };
