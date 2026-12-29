@@ -57,29 +57,31 @@ else if (joined.includes("html")) console.log("<!DOCTYPE html><html></html>");
   return { run, move, cache, url, tested };
 }
 
+// Every fake tool is a process, slow to start on Windows: as few pull requests and runs as prove the point.
 test("a queue larger than budget x TTL: every PR is tested, oldest first, then the least recently tested", async () => {
-  const s = setup(10), order: number[] = [];
-  for (let day = 0; day < 20; day++) {
+  // One run every 3 days, one test each: 3 verdicts at most hold within the 7 days, for 4 pull requests.
+  const s = setup(4), order: number[] = [], testedOn = new Map<number, number>();
+  for (let day = 0; day < 24; day += 3) {
     const { d, tested } = await s.run(day, 1);
     order.push(...tested);
-    // Never a verdict older than the TTL, and never one that was not proven.
-    for (const p of d.pullRequests) expect(day - order.lastIndexOf(p.number)).toBeLessThan(7);
-    expect(d.pullRequests.length + d.waiting).toBe(10);
+    for (const n of tested) testedOn.set(n, day);
+    // Exactly the verdicts younger than the TTL: none expired is ever shown.
+    expect(d.pullRequests.map(p => p.number).sort()).toEqual([...testedOn].filter(([, on]) => day - on < 7).map(([n]) => n).sort());
+    expect(d.pullRequests.length + d.waiting).toBe(4);
   }
-  const oldestFirst = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
-  expect(order).toEqual([...oldestFirst, ...oldestFirst]);
-  expect(Object.keys(s.cache())).toHaveLength(10);
+  // On day 9 the verdict of 4 has expired and 1 was never tried: 1 goes first.
+  expect(order).toEqual([4, 3, 2, 1, 4, 3, 2, 1]);
+  expect(Object.keys(s.cache())).toHaveLength(4);
 }, 60_000);
 
 test("a blocked check, a moving head or a failing check never holds the queue, and is tried again", async () => {
-  const s = setup(6);
+  const s = setup(4);
   const behave = (n: number): Partial<PrReceipt> => {
-    if (n === 4) throw new Error("boom");
-    return n === 6 ? { verdict: "blocked" } : n === 5 ? { head: "f".repeat(40) } : {};
+    if (n === 2) throw new Error("boom");
+    return n === 4 ? { verdict: "blocked" } : n === 3 ? { head: "f".repeat(40) } : {};
   };
-  for (let day = 0; day < 12; day++) await s.run(day, 1, behave);
-  // Day 9: the verdict of 3 still holds, so the blocked one comes round again first.
-  expect(s.tested).toEqual([6, 5, 4, 3, 2, 1, 6, 5, 4, 6, 3, 2]);
+  for (let day = 0; day < 24; day += 3) await s.run(day, 1, behave);
+  expect(s.tested).toEqual([4, 3, 2, 1, 4, 3, 2, 1]);
 }, 60_000);
 
 test("cached verdicts cost no budget; a moved head waits for its turn", async () => {
