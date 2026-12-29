@@ -83,7 +83,7 @@ Verify a committed candidate against a base commit, targeted `niwa` keys, and a 
 ```
 
 ### `prepare`
-Freeze a repository's base SHA, `niwa` config, and targeted keys in `$XDG_STATE_HOME/teire/item-<n>` before a worker starts.
+Freeze a repository's base SHA, `niwa` config, and targeted keys in `$XDG_STATE_HOME/teire/item-<n>` before a worker starts. The base is the default branch of `origin`, after a `git fetch`. It needs a `niwa` config (`NIWA_CONFIG`, else `~/.config/niwa/config.json`).
 
 ```sh
 ./teire/teire prepare --item 7 --origin /path/to/repo --keys /path/to/keys.txt --run 'bun test'
@@ -111,7 +111,7 @@ Re-verify the lot, read approval events via `approvalCommand`, require an owner 
 ```
 
 ### `daily`
-Run `niwa check --save`, generate JSON and HTML reports, build key files for mechanical fixes, and (with `--github`) run `ido collect --settings` and test open Dependabot PRs once per commit. Prints a summary in `config.lang` (or full JSON with `--json`).
+Run `niwa check --save`, generate JSON and HTML reports, build key files for the repositories where `niwa apply` has something to fix (its preview gives the count), and (with `--github`) run `ido collect --settings` and test open Dependabot PRs once per commit. Prints a summary in `config.lang` (or full JSON with `--json`).
 
 At most `--max-prs` PRs are tested per run: first those never tried, oldest first, then the least recently tried. A verdict is reused for 7 days while the head does not move; those left waiting are named in the summary with their age.
 
@@ -209,7 +209,7 @@ For a receipt with `major`, the draft PR title (`fix(deps)!: <pkg> <from> -> <to
 |---|---|---|
 | `--help`, config errors | Works | Uses `USERPROFILE` when `HOME` is unset; accepts Windows absolute paths and `~\...`. |
 | `daily` | Works | Verified on Windows 11 (exit `0`, report written). With `--github`, Dependabot PRs are read from GitHub, `pr-check` returns `blocked`, and PRs are reported as `check by hand` (never ready, never run unsandboxed). |
-| `prepare` | Works | Trusted local `git` + file copy only. |
+| `prepare` | Works | Trusted local `git` (one `git fetch origin`) and file copies only. |
 | `fix` | Works (without lot `--run`) | Verified by Windows 11 tests. Runs `niwa apply` and verifies the commit; if the lot defines `--run`, the check step returns `blocked`. |
 | `verify` / `check` (no `--run`) | Works | Verified by Windows 11 tests (except `K003`, which returns `blocked` / `scan-incomplete` if `gitleaks` is absent). |
 | `verify` / `check` (with `--run`) | **Blocked** (exit `3`) | Sandboxed execution is only implemented on Linux (`bwrap`) and macOS (`sandbox-exec`); commands never run unsandboxed. |

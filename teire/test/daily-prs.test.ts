@@ -80,6 +80,14 @@ test.skipIf(!HAS_NIWA)("skipped-only check-runs with no local check must not be 
   expect(d.pullRequests[0]).toMatchObject({ github: "none", advice: "check by hand" });
 }, 60_000);
 
+test.skipIf(!HAS_NIWA)("a pass here with no check at all on GitHub is said, and never ready to merge", async () => {
+  const s = setup({ checkRunsPage1: { total_count: 0, check_runs: [] } });
+  const d = await s.run("pass");
+  expect(d.pullRequests[0]).toMatchObject({ local: "pass", github: "none", advice: "check by hand" });
+  expect(d.summary).not.toMatch(/ready to merge|prêtes à fusionner/);
+  expect(d.summary).toMatch(/no check on GitHub|sans aucun contrôle sur GitHub/);
+}, 60_000);
+
 test.skipIf(!HAS_NIWA)("a closed PR or a PR with a non-Dependabot commit must never be called ready to merge", async () => {
   const closed = setup({ pull: { state: "closed", draft: false, user: { login: "dependabot[bot]", type: "Bot" }, head: { sha: SHA }, commits: 1 } });
   expect((await closed.run("pass")).pullRequests).toEqual([]);

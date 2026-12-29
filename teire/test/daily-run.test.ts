@@ -103,7 +103,8 @@ test.skipIf(!HAS_NIWA)("lots only include repositories owned by the configured o
   const wrapper = writeFakeTool(s.bin, "niwa-owners", `
 import { readFileSync } from "node:fs";
 const joined = process.argv.slice(2).join(" ");
-if (joined.startsWith("check")) { console.log("[]"); console.error("niwa: run saved: /tmp/${savedId}.json"); }
+if (joined.startsWith("check")) { console.log(${JSON.stringify(JSON.stringify([{ kata: "K001", status: "findings", identity: `github.com/${TEST_OWNER}/demo`, target: "/code/demo" }]))}); console.error("niwa: run saved: /tmp/${savedId}.json"); }
+else if (joined.startsWith("apply")) console.log(joined === "apply K001 --repo /code/demo" ? "K001 demo: 1 finding, 1 niwa can fix, 0 by hand" : "");
 else if (joined.includes("json")) process.stdout.write(readFileSync(${JSON.stringify(join(s.root, "report.json"))}, "utf8"));
 else if (joined.includes("html")) console.log("<!DOCTYPE html><html></html>");
 else if (joined.includes("list")) console.log("K001  [repo]  Title  (niwa apply: mechanical fixes)");
@@ -113,3 +114,28 @@ else if (joined.includes("list")) console.log("K001  [repo]  Title  (niwa apply:
   expect(d.lots).toHaveLength(1);
   expect(readFileSync(d.lots[0]!.keys, "utf8").trim()).toBe(`github.com/${TEST_OWNER}/demo|K001|BUN-AGE|bunfig.toml|1`);
 }, 60_000);
+
+test.skipIf(!HAS_NIWA)("only the findings niwa really fixes are announced as fixable, a repository with none is not", async () => {
+  const s = setup();
+  const file = join(s.root, "code/demo/.github/workflows/ci.yml");
+  mkdirSync(join(file, ".."), { recursive: true });
+  // CI-PIN: a commit to look up, by hand. The missing release age of Bun: niwa writes it.
+  writeFileSync(file, "on: push\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v4\n");
+  const d = await s.run();
+  const lot = d.lots.find(l => l.kata === "K001")!;
+  const keys = readFileSync(lot.keys, "utf8").trim().split("\n");
+  expect(keys.some(k => k.includes("CI-PIN"))).toBe(true);
+  expect(lot.findings).toBeGreaterThan(0);
+  expect(lot.findings).toBeLessThan(keys.length);
+  expect(d.summary).toContain(`demo (${lot.findings} constat`);
+  expect(d.missing.join(" ")).not.toContain("aperçu");
+
+  // The same repository once niwa has nothing left to write.
+  const args = resolveSpawn([NIWA, "apply", "K001", "--repo", join(s.root, "code/demo"), "--write"], s.root, s.env);
+  if ("refused" in args) throw new Error("niwa launcher refused");
+  expect(spawnSync(args.argv[0]!, args.argv.slice(1), { cwd: args.cwd, env: s.env as NodeJS.ProcessEnv }).status).toBe(0);
+  const after = await s.run();
+  expect(after.lots).toEqual([]);
+  expect(after.open).not.toEqual({});
+  expect(after.summary).not.toContain("Corrigeable");
+}, 120_000);
