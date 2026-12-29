@@ -1,7 +1,11 @@
 # niwa
 
-**Niwa** (庭, the garden) keeps a development machine, its coding agents and its repositories tidy. Four small tools, each useful
-alone, that work together:
+[![A golden folding screen painted in ink: a pine, a well, a stone path and a gate. Text: Your agents write code. niwa keeps the house.](.github/banner.jpg)](https://niwa.mauc.ai)
+
+**[niwa.mauc.ai](https://niwa.mauc.ai)** · [Documentation](https://niwa.mauc.ai/docs/) · [Documentation en français](https://niwa.mauc.ai/fr/docs/)
+
+**Niwa** (庭, the garden) keeps a development machine, its coding agents and its repositories tidy. Four small tools that work
+together:
 
 | Tool | What it does | Network |
 | --- | --- | --- |
@@ -25,6 +29,7 @@ bun install --frozen-lockfile   # types and the type checker only
 To call them from anywhere, link the launchers in a folder of your `PATH`:
 
 ```bash
+mkdir -p ~/.local/bin
 for t in niwa ido mon teire; do ln -s "$PWD/$t/$t" ~/.local/bin/; done
 ```
 
